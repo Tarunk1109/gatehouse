@@ -70,3 +70,13 @@ Historical P4-branch gate placeholder preserved during P3 merge:
 
 Historical P4-branch Addendum B status preserved during the master merge:
 | B: Promo codes, transfers, seats and fees | during P3 (saved to `docs/addenda/B.md`) | not yet: P3 prepared it with per-ticket `refunded_cents` (migration 003, DECISIONS 87) | | |
+
+
+## P4 + Addendum B merge gate — 2026-12-05 15:51 EST
+
+- Merged `origin/p4-edge` (`c083df4`) into master (`ec19844`), retained both append-only histories, every serializer function, unique decision numbering, master's protected modules and seat code, `ticket.transferred` in the outbox, and `${APP_PORT:-8080}:8080`.
+- Implemented all four PB merge items: transfer subscriptions/payload/lead filtering; seated import row errors and zero-cost unseated comps through inventory; shared ticket columns/current holder/seat on attendees; seven-column seat CSV export with code privacy and safe cells. Decisions 125–129 and MB1–MB4 traceability added.
+- Clean gate: `docker compose down -v && docker compose up -d --build` with `WEBHOOK_ALLOWED_HOSTS=host.docker.internal` for the existing local webhook receiver tests. Full `BASE_URL=http://localhost:8080 pytest tests -q`: **285 passed, 3 Docker-only skipped in 225.80 s**. Nine new integration/security regressions; existing P4 CSV assertions changed only to the Addendum B seven-column schema, preserving safety assertions.
+- Final `scripts/reconcile.sql`: **zero rows**. App logs: 25 lines, no errors, 500s or secrets; generated DB/cursor credentials checked without displaying them. The callback-query-token regression confirms successful delivery without credential logging.
+- Codex review caught HTTPX INFO request logs containing full callback URLs, which could expose query credentials. Suppressed HTTPX informational logging and added `test_webhook_query_token_absent_from_logs`; app fixed, no test weakened.
+- Committed and pushed `ef79ba6` as `merge: P4 + Addendum B merge items, gate green`. This gate entry was appended after push per CLAUDE.md. Pre-existing `docs/plans/pb4-draft/` files remain untouched and untracked.
