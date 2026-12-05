@@ -21,6 +21,7 @@ from app.core.timeutil import fmt
 
 EVENT_TYPES = frozenset({
     "order.paid", "order.refunded", "ticket.checked_in", "waitlist.promoted", "event.cancelled",
+    "ticket.transferred",  # Addendum B (PB3); merge item for P4
 })
 
 

@@ -21,6 +21,7 @@ from app.promos import routes as promos
 from app.refunds import routes as refunds
 from app.settings import settings
 from app.teams import routes as teams
+from app.transfers import routes as transfers
 from app.waitlist import routes as waitlist
 from app.webhooks import routes as webhooks
 from app.worker import loop
@@ -40,6 +41,7 @@ ROUTERS: tuple[list[Route], ...] = (
     events.ROUTES,
     promos.ROUTES,
     orders.ROUTES,
+    transfers.ROUTES,
     refunds.ROUTES,
     ledger.ROUTES,
     waitlist.ROUTES,

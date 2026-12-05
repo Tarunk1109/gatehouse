@@ -68,7 +68,19 @@ def get_order(ctx):
     order, is_buyer, role = _load_visible_order(ctx)
     if not is_buyer:
         authz.require(role, "orders.view_org")
-    return ok(service.detail(ctx.db, order))
+        return ok(service.detail(ctx.db, order))
+    viewer = None if _member_sees_event(ctx, order) else ctx.user()["email"]
+    return ok(service.detail(ctx.db, order, viewer))
+
+
+def _member_sees_event(ctx, order) -> bool:
+    """The buyer is also an org member who can see the order's event: every code shows."""
+    role = scalar(ctx.db, "SELECT role FROM memberships WHERE org_id = :org AND user_id = :u",
+                  org=order["org_id"], u=ctx.user()["id"])
+    if role is None:
+        return False
+    access = visibility.access_for(ctx.db, order["org_id"], ctx.user()["id"], role)
+    return visibility.covers_event(ctx.db, access, order["event_id"])
 
 
 def pay_order(ctx):
@@ -106,7 +118,13 @@ def my_orders(ctx):
         " WHERE user_id = :u AND seq > :after ORDER BY seq LIMIT :lim",
         u=user["id"], after=page.after, lim=page.fetch,
     )
-    return _order_page(ctx, page, rows)
+    # Each item carries its tickets; codes of tickets someone else holds are hidden
+    # (Addendum B, DECISIONS 110-111). The list is the buyer's view, even for members.
+    ids = [r["id"] for r in rows[: page.limit]]
+    items = service.load_items(ctx.db, ids)
+    tickets = service.load_tickets_for(ctx.db, ids)
+    return ok(page.result(rows, lambda r: serializers.order_with_tickets(
+        r, items[str(r["id"])], tickets[str(r["id"])], user["email"])))
 
 
 def my_tickets(ctx):

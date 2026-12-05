@@ -53,11 +53,14 @@ from conftest import (
     random_id,
     register_user,
     sale_event,
+    strip_me_order,
 )
 
 
 def _me_orders(client, tok):
-    return assert_page(client.get("/api/me/orders", params={"limit": 100}, headers=auth(tok)))["items"]
+    # Items are order objects plus `tickets` since PB3 (DECISIONS 111); compare the order part.
+    items = assert_page(client.get("/api/me/orders", params={"limit": 100}, headers=auth(tok)))["items"]
+    return [strip_me_order(o) for o in items]
 
 
 def _me_tickets(client, tok):

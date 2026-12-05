@@ -478,6 +478,10 @@ TICKET_KEYS = {
     "code", "price_cents", "status", "checked_in_at", "created_at",
 }
 TICKET_KEYS |= {"price_paid_cents", "fee_cents", "tax_cents", "refunded_cents"}  # Addendum B (DECISIONS 89/90)
+TICKET_KEYS |= {"transfer_count"}  # Addendum B PB3: 0 for a ticket never transferred (DECISIONS 108)
+# GET /me/orders items are order objects plus the order's tickets (DECISIONS 111).
+ME_ORDER_KEYS = ORDER_KEYS | {"tickets"}
+MAX_TRANSFERS = 3
 ORDER_STATUSES = {"pending", "paid", "cancelled", "expired", "partially_refunded", "refunded"}
 CODE_RE = re.compile(r"^[A-Za-z0-9_-]{22,}$")
 ORDER_HOLD_SECONDS = int(os.environ.get("ORDER_HOLD_SECONDS", "600"))
@@ -594,12 +598,27 @@ def assert_order_shape(order, status: str | None = None, event_id: str | None = 
         assert order["user_id"] == user_id, order
 
 
-def assert_ticket_shape(ticket, order_id: str | None = None, holder: dict | None = None) -> None:
-    assert isinstance(ticket, dict) and set(ticket.keys()) == TICKET_KEYS, (
-        f"ticket keys must be {TICKET_KEYS}: {ticket!r}"
+def assert_ticket_shape(ticket, order_id: str | None = None, holder: dict | None = None,
+                        code_hidden: bool | None = False) -> None:
+    """Assert a ticket object.
+
+    code_hidden=False: `code` must be present (the default, for holders and org members).
+    code_hidden=True: `code` must be absent (a buyer's view of a ticket someone else now
+    holds, DECISIONS 110). code_hidden=None: either.
+    """
+    has_code = isinstance(ticket, dict) and "code" in ticket
+    if code_hidden is None:
+        want = TICKET_KEYS if has_code else TICKET_KEYS - {"code"}
+    else:
+        want = TICKET_KEYS - {"code"} if code_hidden else TICKET_KEYS
+    assert isinstance(ticket, dict) and set(ticket.keys()) == want, (
+        f"ticket keys must be {want}: {ticket!r}"
     )
     assert isinstance(ticket["id"], str) and UUID4_RE.match(ticket["id"]), ticket
-    assert isinstance(ticket["code"], str) and CODE_RE.match(ticket["code"]), ticket
+    if "code" in want:
+        assert isinstance(ticket["code"], str) and CODE_RE.match(ticket["code"]), ticket
+    assert_int(ticket["transfer_count"], "transfer_count")                      # DECISIONS 108
+    assert 0 <= ticket["transfer_count"] <= MAX_TRANSFERS, ticket
     assert ticket["status"] in ("valid", "void", "checked_in"), ticket
     assert_int(ticket["price_cents"], "price_cents")
     for k in ("price_paid_cents", "fee_cents", "tax_cents"):
@@ -949,9 +968,41 @@ def waitlist_count(tt_id: str) -> int:
     return int(psql(f"SELECT count(*) FROM waitlist_entries WHERE ticket_type_id = {_uuid_lit(tt_id)}").strip())
 
 
-def list_me_orders(client: httpx.Client, token: str) -> list[dict]:
-    """Every order from GET /api/me/orders (all pages), oldest first."""
-    return [o for p in walk_pages(client, "/api/me/orders", headers=auth(token), limit=100) for o in p["items"]]
+def strip_me_order(item: dict) -> dict:
+    """A GET /me/orders item without its `tickets` list, i.e. the plain order object.
+
+    /me/orders items are order objects plus `tickets` (DECISIONS 111); stripping it lets
+    older tests compare items with order objects. `tickets`, when present, must be a list.
+    """
+    assert isinstance(item, dict), f"/me/orders item must be an object: {item!r}"
+    if "tickets" in item:
+        assert isinstance(item["tickets"], list), f"/me/orders item tickets must be a list: {item!r}"
+    return {k: v for k, v in item.items() if k != "tickets"}
+
+
+def list_me_orders(client: httpx.Client, token: str, with_tickets: bool = False) -> list[dict]:
+    """Every order from GET /api/me/orders (all pages), oldest first.
+
+    By default each item is the plain order object (`tickets` stripped, see strip_me_order);
+    with_tickets=True returns the raw items.
+    """
+    items = [o for p in walk_pages(client, "/api/me/orders", headers=auth(token), limit=100) for o in p["items"]]
+    return items if with_tickets else [strip_me_order(o) for o in items]
+
+
+def assert_me_order_shape(item, user_id: str | None = None) -> tuple[dict, list[dict]]:
+    """Assert a /me/orders item (order object + `tickets`, DECISIONS 111); return (order, tickets).
+
+    Tickets may lack `code` (held by someone else, DECISIONS 110); callers check which.
+    """
+    assert isinstance(item, dict) and set(item.keys()) == ME_ORDER_KEYS, (
+        f"/me/orders item keys must be {ME_ORDER_KEYS}: {item!r}"
+    )
+    order = strip_me_order(item)
+    assert_order_shape(order, user_id=user_id)
+    for t in item["tickets"]:
+        assert_ticket_shape(t, order_id=order["id"], code_hidden=None)
+    return order, item["tickets"]
 
 
 def list_me_tickets(client: httpx.Client, token: str) -> list[dict]:
@@ -1314,3 +1365,61 @@ def post_promo_order(client: httpx.Client, token: str | None, event_id: str, ite
     if code is not ...:
         body["promo_code"] = code
     return post_order(client, token, event_id, items, key=key, body=body)
+
+
+# --------------------------------------------------------------------------
+# Addendum B PB3: ticket transfer helpers
+# --------------------------------------------------------------------------
+
+def ticket_url(ticket_id: str, suffix: str = "") -> str:
+    return f"/api/tickets/{ticket_id}{suffix}"
+
+
+def get_ticket(client: httpx.Client, token: str | None, ticket_id: str) -> httpx.Response:
+    headers = auth(token) if token else {}
+    return client.get(ticket_url(ticket_id), headers=headers)
+
+
+def post_transfer(client: httpx.Client, token: str | None, ticket_id: str, to_email=...,
+                  body=..., raw: bytes | None = None) -> httpx.Response:
+    """POST /api/tickets/{id}/transfer.
+
+    Sends {"to_email": to_email} by default; `body` replaces the JSON body; `raw` sends
+    bytes as application/json; with neither to_email nor body nor raw, no body is sent.
+    """
+    headers = auth(token) if token else {}
+    url = ticket_url(ticket_id, "/transfer")
+    if raw is not None:
+        headers["Content-Type"] = "application/json"
+        return client.post(url, content=raw, headers=headers)
+    if body is not ...:
+        return client.post(url, json=body, headers=headers)
+    if to_email is not ...:
+        return client.post(url, json={"to_email": to_email}, headers=headers)
+    return client.post(url, headers=headers)
+
+
+def assert_ticket_body(resp: httpx.Response, status: int = 200) -> dict:
+    """Assert a `{ticket}` body (exactly one key) with a code, and return the ticket."""
+    assert resp.status_code == status, f"expected {status} {{ticket}}, got {resp.status_code}: {resp.text[:500]}"
+    assert_json(resp)
+    body = resp.json()
+    assert isinstance(body, dict) and set(body.keys()) == {"ticket"}, f"bad ticket body: {resp.text[:500]}"
+    assert_ticket_shape(body["ticket"])
+    return body["ticket"]
+
+
+def transfer_ticket(client: httpx.Client, token: str, ticket_id: str, to_email: str) -> dict:
+    """Transfer a ticket (asserts 200 {ticket}) and return the ticket after the transfer."""
+    return assert_ticket_body(post_transfer(client, token, ticket_id, to_email))
+
+
+def fetch_ticket(client: httpx.Client, token: str, ticket_id: str) -> dict:
+    """GET /api/tickets/{id} as its holder (asserts 200 {ticket}) and return the ticket."""
+    return assert_ticket_body(get_ticket(client, token, ticket_id))
+
+
+def backdate_event_start(event_id: str) -> None:
+    """Make an event already started by moving its UTC start into the past (DB only)."""
+    out = psql(f"UPDATE events SET starts_at = now() - interval '1 minute' WHERE id = {_uuid_lit(event_id)}")
+    assert "UPDATE 1" in out, out

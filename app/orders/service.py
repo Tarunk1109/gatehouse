@@ -32,7 +32,8 @@ ORDER_COLUMNS = (
 )
 TICKET_COLUMNS = (
     "id, seq, order_id, event_id, ticket_type_id, holder_email, holder_name, code,"
-    " price_cents, fee_cents, tax_cents, refunded_cents, status, checked_in_at, created_at"
+    " price_cents, fee_cents, tax_cents, refunded_cents, transfer_count, status, checked_in_at,"
+    " created_at"
 )
 
 
@@ -72,9 +73,26 @@ def load_tickets(db: Connection, order_id) -> list[dict]:
                     o=order_id)
 
 
-def detail(db: Connection, order: dict) -> dict:
+def detail(db: Connection, order: dict, viewer_email: str | None = None) -> dict:
+    """viewer_email: set when the caller sees the order only as its buyer; tickets held by
+    someone else then come without their code (Addendum B). None shows every code."""
     items = load_items(db, [order["id"]])[str(order["id"])]
-    return serializers.order_detail(order, items, load_tickets(db, order["id"]))
+    tickets = [serializers.ticket_for_viewer(t, viewer_email)
+               for t in load_tickets(db, order["id"])]
+    return {"order": serializers.order(order, items), "tickets": tickets}
+
+
+def load_tickets_for(db: Connection, order_ids: list) -> dict[str, list[dict]]:
+    """{order_id_str: [tickets in issue order]} for a page of orders (no N+1)."""
+    out: dict[str, list[dict]] = {str(i): [] for i in order_ids}
+    if not order_ids:
+        return out
+    rows = all_rows(db, f"SELECT {TICKET_COLUMNS} FROM tickets"
+                        " WHERE order_id = ANY(CAST(:ids AS uuid[])) ORDER BY seq",
+                    ids=[str(i) for i in order_ids])
+    for r in rows:
+        out[str(r["order_id"])].append(r)
+    return out
 
 
 # ---------------------------------------------------------------- shared steps

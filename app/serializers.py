@@ -124,10 +124,26 @@ def ticket(row: dict) -> dict:
         "fee_cents": int(row["fee_cents"]),
         "tax_cents": int(row["tax_cents"]),
         "refunded_cents": int(row["refunded_cents"]) if row["refunded_cents"] is not None else None,
+        "transfer_count": int(row["transfer_count"]),
         "status": row["status"],
         "checked_in_at": fmt(row["checked_in_at"]),
         "created_at": fmt(row["created_at"]),
     }
+
+
+def ticket_for_viewer(row: dict, viewer_email: str | None) -> dict:
+    """A buyer sees every ticket of their order, but not the code of a ticket someone
+    else now holds (Addendum B). viewer_email None: org member view, every code."""
+    t = ticket(row)
+    if viewer_email is not None and row["holder_email"] != viewer_email:
+        del t["code"]
+    return t
+
+
+def order_with_tickets(row: dict, items: list[dict], ticket_rows: list[dict],
+                       viewer_email: str | None) -> dict:
+    """/me/orders list item: the order object plus its tickets (DECISIONS 111)."""
+    return {**order(row, items), "tickets": [ticket_for_viewer(t, viewer_email) for t in ticket_rows]}
 
 
 def order_detail(order_row: dict, items: list[dict], ticket_rows: list[dict]) -> dict:
