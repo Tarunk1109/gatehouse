@@ -93,6 +93,36 @@ The skills in `.claude/skills/` were **written at the end of the build, not befo
 
 ## Guides, sensors and the loop
 
+### enforced guides
+
+The original build used the written guides below. The following enforcement was
+added afterwards in the harness CI/hooks change:
+
+- [`.claude/settings.json`](.claude/settings.json) registers a `PreToolUse`
+  command for Claude Code's `Edit`, `Write`, `MultiEdit` and `NotebookEdit`
+  tools. [`scripts/claude_hooks.py`](scripts/claude_hooks.py) rejects writes to
+  `docs/SPEC.md`, `docs/addenda` and every descendant, including normalized
+  relative paths, multi-edit inputs and symlink aliases. Exit 2 blocks the edit.
+  This protects those native tools; it is not a filesystem sandbox for shell
+  commands or an external editor.
+- Its `Stop` hook runs five fast HTTP smoke checks: health, register, login
+  shape, logout revocation and `/me`. It uses `.venv/bin/python` when available,
+  otherwise the hook's Python, with the installed pytest/dev dependencies and
+  `BASE_URL` (default `http://localhost:8080`). Failures or a 100-second timeout
+  block stopping with exit 2. `stop_hook_active` prevents recursive Stop loops.
+  These checks do not invoke Docker, restart services or run concurrency tests.
+  An already-running API is required; the hook never starts it.
+- [Push CI](.github/workflows/ci.yml) runs real gitleaks and Semgrep before
+  building the container, then the full pytest suite (including concurrency
+  and Docker lifecycle checks), followed by an invariant audit that fails on
+  either SQL errors or nonempty results. CI always tears down its stack.
+- [`scripts/traceability.py`](scripts/traceability.py) joins every matrix in
+  `docs/PLAN.md` with pytest JUnit results and explicit historical P4 aliases.
+  Every parameter must pass; skipped or absent cases are not called successes.
+  Tool-only rows are explicitly not evaluated from pytest. CI uploads its
+  generated report and raw results; [`docs/TRACEABILITY.md`](docs/TRACEABILITY.md)
+  records the specific source run used for the committed snapshot.
+
 **Guides** are what the agents read before acting (feedforward):
 
 | Guide | Effect |

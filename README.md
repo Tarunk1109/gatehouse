@@ -1,5 +1,7 @@
 # Gatehouse
 
+[![CI](https://github.com/Tarunk1109/gatehouse/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/Tarunk1109/gatehouse/actions/workflows/ci.yml)
+
 Built by Tarun Karnati (github.com/Tarunk1109)
 
 The backend API for a multi-tenant event ticketing platform. Organizations create events and sell tickets, attendees buy them, and staff check people in at the door. There is no frontend: the API is the product. It was built in one day for the Harness Hackathon (Dec 5, 2026) against [`docs/SPEC.md`](docs/SPEC.md) and two addenda.
@@ -77,6 +79,29 @@ docker compose exec -T db psql -U gatehouse -d gatehouse < scripts/reconcile.sql
 ```
 
 Five tests restart or recreate containers and are skipped unless `GATEHOUSE_DOCKER_TESTS=1`. The webhook receiver tests need the stack started with `WEBHOOK_ALLOWED_HOSTS=host.docker.internal`. Set `GATEHOUSE_DOCS_ENABLED=1/0` to match the server for the direct schema checks. Details: [`docs/TESTING.md`](docs/TESTING.md).
+
+## Continuous integration
+
+Every push runs [CI](https://github.com/Tarunk1109/gatehouse/actions/workflows/ci.yml):
+gitleaks over git history, Semgrep on `app/`, then a fresh Compose build, a
+60-second health readiness check, `pytest tests -q` and `scripts/reconcile.sql`.
+The runner sets `BASE_URL=http://localhost:8080`,
+`WEBHOOK_ALLOWED_HOSTS=host.docker.internal` and enables the Docker lifecycle
+tests. The full suite includes concurrency tests; there is no concurrency exclusion.
+Docs are enabled for the main run; the opposite-mode direct check skips, while
+the lifecycle test checks both configurations.
+
+Each run uploads `harness-results` with scanner results, pytest JUnit XML,
+reconciliation output (required to be empty) and a generated traceability report.
+The [committed report](docs/TRACEABILITY.md) is a snapshot of the run identified
+inside it, not a claim about unexecuted tests. Regenerate it from downloaded XML:
+
+```bash
+python3 scripts/traceability.py --junit /path/to/pytest.xml --source "run URL and commit"
+```
+
+Claude Code's edit-protection and fast Stop-test hooks are documented in
+[HARNESS.md, enforced guides](HARNESS.md#enforced-guides).
 
 ## Test summary
 
