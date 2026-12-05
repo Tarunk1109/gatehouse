@@ -1,0 +1,11 @@
+.git
+.claude
+tests
+docs
+harness
+logs
+scripts
+**/__pycache__
+*.pyc
+.env
+.pytest_cache

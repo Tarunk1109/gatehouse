@@ -5,7 +5,7 @@ Append one line per event as it happens. This feeds the Harness Engineering Repo
 ## Gates
 | Phase | Gate passed at | Notes |
 |---|---|---|
-| P0 Foundation | | |
+| P0 Foundation | 12:12 | Clean `down -v && up` healthy in 7 s. 24/24 tests green (22 contract/security + R2 restart, R3 env override). Malformed JSON, unknown route, wrong method, NUL byte, lone surrogate, 2 MB body all give enveloped 4xx. `ORDER_HOLD_SECONDS=2` confirmed in app settings. No secrets in logs. |
 | P1 Tenancy + catalogue | | |
 | P2 Orders core | | |
 | P3 Money + queue | | |
@@ -16,6 +16,7 @@ Append one line per event as it happens. This feeds the Harness Engineering Repo
 ## Bugs caught before submission
 | Time | Caught by (tests / security-reviewer / Codex / Schemathesis / load) | Bug | Fix |
 |---|---|---|---|
+| 12:12 | tests | test-writer's `test_me` sent `Authorization: Bearer ` (trailing space); httpx refuses to send it, so the case could never run | Removed that one case from the test (same as the `Bearer` case after header whitespace stripping); no app change |
 
 ## Human overrides of the AI
 | Time | AI proposed | I decided | Why |
