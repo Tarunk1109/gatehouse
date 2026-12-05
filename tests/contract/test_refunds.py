@@ -487,7 +487,8 @@ def test_refund_ledger_webhook(client):
     assert [rf["amount_cents"] for rf in refunds] == want_amounts
     assert len({rf["id"] for rf in refunds}) == 3
     assert ledger_rows(pid) == sorted([("payment", 4400)] + [("refund", a) for a in want_amounts])
-    assert summary == {"gross_cents": 4400, "refunded_cents": 4400, "net_cents": 0}
+    assert summary == {"gross_cents": 4400, "refunded_cents": 4400, "net_cents": 0,
+                       "fees_cents": 0, "tax_cents": 0}
 
 
 # --------------------------------------------------------------------------
@@ -502,7 +503,8 @@ def test_ledger_summary(client):
     # Empty ledger first.
     empty = assert_ledger_page(get_ledger(client, o_tok, oid))
     assert empty == {"items": [], "next_cursor": None,
-                     "summary": {"gross_cents": 0, "refunded_cents": 0, "net_cents": 0}}
+                     "summary": {"gross_cents": 0, "refunded_cents": 0, "net_cents": 0,
+                                 "fees_cents": 0, "tax_cents": 0}}
 
     # Activity, in a known order. Pending, cancelled, expired and free orders write nothing.
     o1 = paid_order(client, s.b_tok, s.eid, lines((s.a, 2)))                     # payment 3000
@@ -523,7 +525,8 @@ def test_ledger_summary(client):
         ("refund", o2["order"]["id"], ev2["id"], r2["id"], 2000),
         ("refund", o3["order"]["id"], s.eid, r3["id"], 700),
     ]
-    want_summary = {"gross_cents": 5700, "refunded_cents": 4200, "net_cents": 1500}
+    want_summary = {"gross_cents": 5700, "refunded_cents": 4200, "net_cents": 1500,
+                    "fees_cents": 0, "tax_cents": 0}
 
     # Another org's activity never shows up.
     _, xo_tok = register_user(client)
@@ -567,7 +570,8 @@ def test_ledger_summary(client):
     # The other org's ledger has only its own entry.
     x_page = assert_ledger_page(get_ledger(client, s.x_tok, s.org_x["id"]))
     assert [e["amount_cents"] for e in x_page["items"]] == [900, 1800]
-    assert x_page["summary"] == {"gross_cents": 2700, "refunded_cents": 0, "net_cents": 2700}
+    assert x_page["summary"] == {"gross_cents": 2700, "refunded_cents": 0, "net_cents": 2700,
+                                   "fees_cents": 0, "tax_cents": 0}
 
 
 # --------------------------------------------------------------------------

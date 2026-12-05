@@ -17,23 +17,34 @@ from app.core.errors import ApiError, conflict, not_found, validation
 from app.core.security import new_ticket_code, sha256_hex
 from app.inventory import service as inventory
 from app.ledger import service as ledger
+from app.orders import pricing
 from app.settings import settings
 from app.webhooks.outbox import emit
 
 APPROVED_CARD = "4242424242424242"
 DECLINED_CARD = "4000000000000002"
 
+# Column lists shared by every SELECT that feeds serializers.order / serializers.ticket.
+ORDER_COLUMNS = (
+    "id, seq, user_id, event_id, org_id, subtotal_cents, discount_cents, fees_cents, tax_cents,"
+    " total_cents, status, expires_at, paid_at, card_last4, created_at"
+)
+TICKET_COLUMNS = (
+    "id, seq, order_id, event_id, ticket_type_id, holder_email, holder_name, code,"
+    " price_cents, fee_cents, tax_cents, refunded_cents, status, checked_in_at, created_at"
+)
+
+
+def prefixed(columns: str, alias: str) -> str:
+    """ORDER_COLUMNS / TICKET_COLUMNS with a table alias, for joins."""
+    return ", ".join(f"{alias}.{c.strip()}" for c in columns.split(","))
+
 
 # ---------------------------------------------------------------- reads
 
 def load_order(db: Connection, order_id) -> dict | None:
     """Unlocked, by id. Callers decide visibility (buyer or org member)."""
-    return one(
-        db,
-        "SELECT id, seq, user_id, event_id, org_id, total_cents, status, expires_at, paid_at,"
-        " card_last4, created_at FROM orders WHERE id = :id",
-        id=order_id,
-    )
+    return one(db, f"SELECT {ORDER_COLUMNS} FROM orders WHERE id = :id", id=order_id)
 
 
 def load_items(db: Connection, order_ids: list) -> dict[str, list[dict]]:
@@ -43,7 +54,8 @@ def load_items(db: Connection, order_ids: list) -> dict[str, list[dict]]:
         return out
     rows = all_rows(
         db,
-        "SELECT oi.order_id, oi.ticket_type_id, oi.quantity, oi.unit_price_cents"
+        "SELECT oi.order_id, oi.ticket_type_id, oi.quantity, oi.unit_price_cents,"
+        " oi.unit_discount_cents, oi.unit_fee_cents, oi.unit_tax_cents"
         " FROM order_items oi JOIN ticket_types tt ON tt.id = oi.ticket_type_id"
         " WHERE oi.order_id = ANY(CAST(:ids AS uuid[]))"
         " ORDER BY oi.order_id, tt.seq",
@@ -55,13 +67,8 @@ def load_items(db: Connection, order_ids: list) -> dict[str, list[dict]]:
 
 
 def load_tickets(db: Connection, order_id) -> list[dict]:
-    return all_rows(
-        db,
-        "SELECT id, seq, order_id, event_id, ticket_type_id, holder_email, holder_name, code,"
-        " price_cents, status, checked_in_at, created_at"
-        " FROM tickets WHERE order_id = :o ORDER BY seq",
-        o=order_id,
-    )
+    return all_rows(db, f"SELECT {TICKET_COLUMNS} FROM tickets WHERE order_id = :o ORDER BY seq",
+                    o=order_id)
 
 
 def detail(db: Connection, order: dict) -> dict:
@@ -77,17 +84,20 @@ def _lines(items: list[dict]) -> dict[str, int]:
 
 def issue_tickets(db: Connection, order: dict, items: list[dict], holder_email: str,
                   holder_name: str) -> None:
-    """One ticket per unit, price snapshot from the order item, codes of 192 random bits."""
+    """One ticket per unit, prices copied from the order item (fixed when the order was
+    created), codes of 192 random bits. price_cents is the price paid (after discount)."""
     for item in items:
         codes = [new_ticket_code() for _ in range(int(item["quantity"]))]
         execute(
             db,
             "INSERT INTO tickets (org_id, event_id, ticket_type_id, order_id, holder_email,"
-            " holder_name, code, price_cents)"
-            " SELECT :org, :e, :tt, :o, :em, :nm, u.c, :p"
+            " holder_name, code, price_cents, fee_cents, tax_cents)"
+            " SELECT :org, :e, :tt, :o, :em, :nm, u.c, :p, :fee, :tax"
             " FROM unnest(CAST(:codes AS text[])) WITH ORDINALITY AS u(c, n) ORDER BY u.n",
             org=order["org_id"], e=order["event_id"], tt=item["ticket_type_id"], o=order["id"],
-            em=holder_email, nm=holder_name, p=item["unit_price_cents"], codes=codes,
+            em=holder_email, nm=holder_name,
+            p=item["unit_price_cents"] - item["unit_discount_cents"],
+            fee=item["unit_fee_cents"], tax=item["unit_tax_cents"], codes=codes,
         )
 
 
@@ -99,8 +109,7 @@ def _lock_for_action(db: Connection, order_id) -> dict:
     one(db, "SELECT id FROM events WHERE id = :e FOR SHARE", e=current["event_id"])
     order = one(
         db,
-        "SELECT id, seq, user_id, event_id, org_id, total_cents, status, expires_at, paid_at,"
-        " card_last4, created_at,"
+        f"SELECT {ORDER_COLUMNS},"
         " (expires_at IS NOT NULL AND expires_at <= now()) AS overdue"
         " FROM orders WHERE id = :id FOR NO KEY UPDATE",
         id=order_id,
@@ -160,6 +169,36 @@ def store_response(db: Connection, user_id, key: str, status: int, body: dict) -
     )
 
 
+def insert_order(db: Connection, user_id, event_id, org_id, sums: dict, free: bool, *,
+                 key: str | None = None, source: str = "checkout") -> dict:
+    """A free order is paid on the spot; otherwise pending with a hold of ORDER_HOLD_SECONDS."""
+    return one(
+        db,
+        "INSERT INTO orders (user_id, event_id, org_id, subtotal_cents, discount_cents, fees_cents,"
+        " tax_cents, total_cents, status, paid_at, expires_at, idempotency_key, source)"
+        " VALUES (:u, :e, :org, :sub, :disc, :fees, :tax, :t,"
+        " CASE WHEN :free THEN 'paid' ELSE 'pending' END,"
+        " CASE WHEN :free THEN now() END,"
+        " CASE WHEN :free THEN NULL"
+        "      ELSE now() + make_interval(secs => CAST(:hold AS double precision)) END,"
+        " :k, :src) RETURNING id",
+        u=user_id, e=event_id, org=org_id, sub=sums["subtotal_cents"],
+        disc=sums["discount_cents"], fees=sums["fees_cents"], tax=sums["tax_cents"],
+        t=sums["total_cents"], free=free, hold=settings.order_hold_seconds, k=key, src=source,
+    )
+
+
+def insert_item(db: Connection, order_id, tt_id, quantity: int, u: dict) -> None:
+    execute(
+        db,
+        "INSERT INTO order_items (order_id, ticket_type_id, quantity, unit_price_cents,"
+        " unit_discount_cents, unit_fee_cents, unit_tax_cents)"
+        " VALUES (:o, :tt, :q, :p, :d, :f, :x)",
+        o=order_id, tt=tt_id, q=quantity, p=u["unit_price_cents"], d=u["unit_discount_cents"],
+        f=u["unit_fee_cents"], x=u["unit_tax_cents"],
+    )
+
+
 def _on_sale(tt: dict, now) -> bool:
     if tt["sales_start"] is not None and now < tt["sales_start"]:
         return False
@@ -207,7 +246,7 @@ def create_order(db: Connection, user: dict, event_id: str, key: str,
     # 8. Event FOR SHARE: a concurrent cancel cannot slip past this order.
     event = one(
         db,
-        "SELECT id, org_id, status, starts_at <= now() AS started, now() AS db_now"
+        "SELECT id, org_id, status, tax_rate_bps, starts_at <= now() AS started, now() AS db_now"
         " FROM events WHERE id = :id FOR SHARE",
         id=event_id,
     )
@@ -222,34 +261,17 @@ def create_order(db: Connection, user: dict, event_id: str, key: str,
     tts = inventory.lock_ticket_types(db, lines.keys())
     if any(not _on_sale(tts[tt_id], event["db_now"]) for tt_id in lines):
         raise conflict("sales_closed")
-    total = sum(tts[tt_id]["price_cents"] * qty for tt_id, qty in lines.items())
-    free = total == 0
+    units = {tt_id: pricing.unit(tts[tt_id]["price_cents"], tts[tt_id]["fee_cents"],
+                                 event["tax_rate_bps"])
+             for tt_id in lines}
+    sums = pricing.totals(units, lines)
+    free = sums["total_cents"] == 0  # a price-0 ticket with a fee is not free
     inventory.reserve(db, tts, lines, paid=free)
 
     # 11. Pending order with a hold, or a free order paid on the spot.
-    if free:
-        row = one(
-            db,
-            "INSERT INTO orders (user_id, event_id, org_id, total_cents, status, paid_at,"
-            " idempotency_key) VALUES (:u, :e, :org, 0, 'paid', now(), :k) RETURNING id",
-            u=user["id"], e=event_id, org=event["org_id"], k=key,
-        )
-    else:
-        row = one(
-            db,
-            "INSERT INTO orders (user_id, event_id, org_id, total_cents, status, expires_at,"
-            " idempotency_key) VALUES (:u, :e, :org, :t, 'pending',"
-            " now() + make_interval(secs => CAST(:hold AS double precision)), :k) RETURNING id",
-            u=user["id"], e=event_id, org=event["org_id"], t=total,
-            hold=settings.order_hold_seconds, k=key,
-        )
+    row =insert_order(db, user["id"], event_id, event["org_id"], sums, free, key=key)
     for tt_id in sorted(lines, key=lambda t: tts[t]["seq"]):
-        execute(
-            db,
-            "INSERT INTO order_items (order_id, ticket_type_id, quantity, unit_price_cents)"
-            " VALUES (:o, :tt, :q, :p)",
-            o=row["id"], tt=tt_id, q=lines[tt_id], p=tts[tt_id]["price_cents"],
-        )
+        insert_item(db, row["id"], tt_id, lines[tt_id], units[tt_id])
     order = load_order(db, row["id"])
     items = load_items(db, [order["id"]])[str(order["id"])]
     if free:

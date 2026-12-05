@@ -9,6 +9,7 @@ from sqlalchemy.engine import Connection
 from app import serializers
 from app.core.db import one, scalar
 from app.core.errors import conflict, not_found
+from app.orders.service import TICKET_COLUMNS
 from app.webhooks.outbox import emit
 
 def check_in(db: Connection, event: dict, code: str) -> dict:
@@ -17,8 +18,7 @@ def check_in(db: Connection, event: dict, code: str) -> dict:
         db,
         "UPDATE tickets SET status = 'checked_in', checked_in_at = now()"
         " WHERE code = :c AND event_id = :e AND status = 'valid'"
-        " RETURNING id, seq, order_id, event_id, ticket_type_id, holder_email, holder_name,"
-        " code, price_cents, status, checked_in_at, created_at",
+        f" RETURNING {TICKET_COLUMNS}",
         c=code, e=event["id"],
     )
     if row is None:

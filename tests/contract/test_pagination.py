@@ -39,6 +39,9 @@ N_ITEMS = 101  # one more than the max page size
 
 INT_FIELDS = {"price_cents", "quantity", "max_per_order", "remaining"}
 UTC_FIELDS = {"created_at", "starts_at", "ends_at", "sales_start", "sales_end"}
+# Money fields that may be null: a ticket's refunded_cents is set only once it is void
+# (Addendum B section 2, DECISIONS 89).
+NULLABLE_CENTS = {"refunded_cents"}
 
 
 def _check_formats(obj, where="body"):
@@ -47,7 +50,9 @@ def _check_formats(obj, where="body"):
     if isinstance(obj, dict):
         for k, v in obj.items():
             path = f"{where}.{k}"
-            if k.endswith("_cents") or k in INT_FIELDS:
+            if k in NULLABLE_CENTS and v is None:
+                pass
+            elif k.endswith("_cents") or k in INT_FIELDS:
                 assert type(v) is int, f"{path} must be an integer, got {v!r}"
             elif k in UTC_FIELDS or (k.endswith("_at") and not k.endswith("_local")):
                 assert v is None or (isinstance(v, str) and TS_RE.match(v)), f"{path} bad timestamp {v!r}"

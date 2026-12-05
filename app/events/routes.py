@@ -45,7 +45,7 @@ def create_event(ctx):
         raise forbidden()  # staff in teams: no team, or a team whose events they cover
     event = service.create_event(ctx.db, org["id"], ctx.user()["id"], body.title,
                                  body.description, body.timezone, body.starts_at_local,
-                                 body.ends_at_local, team_id)
+                                 body.ends_at_local, team_id, body.tax_rate_bps)
     return created({"event": serializers.event(event)})
 
 
@@ -56,7 +56,7 @@ def list_events(ctx):
     rows = all_rows(
         ctx.db,
         "SELECT e.id, e.seq, e.org_id, e.team_id, e.title, e.description, e.timezone,"
-        " e.starts_at_local, e.ends_at_local, e.starts_at, e.ends_at, e.status, e.created_at,"
+        " e.starts_at_local, e.ends_at_local, e.starts_at, e.ends_at, e.status, e.tax_rate_bps, e.created_at,"
         " EXISTS (SELECT 1 FROM event_covers c WHERE c.event_id = e.id) AS has_cover"
         " FROM events e WHERE e.org_id = :org AND e.seq > :after"
         " AND event_covered(e.team_id, :vis_all, CAST(:vis_teams AS uuid[]))"
@@ -121,7 +121,7 @@ def create_ticket_type(ctx):
     window = service.parse_window(_sent(body))
     service.check_window(window.get("sales_start"), window.get("sales_end"))
     tt = service.create_ticket_type(ctx.db, event, body.name, body.price_cents, body.quantity,
-                                    body.max_per_order, window)
+                                    body.max_per_order, window, body.fee_cents)
     return created({"ticket_type": serializers.ticket_type(tt)})
 
 
@@ -153,7 +153,7 @@ def public_list_events(ctx):
         rows = all_rows(
             ctx.db,
             "SELECT e.id, e.seq, e.org_id, e.team_id, e.title, e.description, e.timezone,"
-            " e.starts_at_local, e.ends_at_local, e.starts_at, e.ends_at, e.status, e.created_at,"
+            " e.starts_at_local, e.ends_at_local, e.starts_at, e.ends_at, e.status, e.tax_rate_bps, e.created_at,"
             " EXISTS (SELECT 1 FROM event_covers c WHERE c.event_id = e.id) AS has_cover"
             " FROM events e WHERE e.status = 'published' AND e.seq > :after"
             " ORDER BY e.seq LIMIT :lim",
@@ -165,7 +165,7 @@ def public_list_events(ctx):
         rows = all_rows(
             ctx.db,
             "SELECT e.id, e.seq, e.org_id, e.team_id, e.title, e.description, e.timezone,"
-            " e.starts_at_local, e.ends_at_local, e.starts_at, e.ends_at, e.status, e.created_at,"
+            " e.starts_at_local, e.ends_at_local, e.starts_at, e.ends_at, e.status, e.tax_rate_bps, e.created_at,"
             " EXISTS (SELECT 1 FROM event_covers c WHERE c.event_id = e.id) AS has_cover"
             " FROM events e JOIN organizations o ON o.id = e.org_id"
             " WHERE o.slug = :slug AND e.status = 'published' AND e.seq > :after"

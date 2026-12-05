@@ -231,10 +231,12 @@ EVENT_KEYS = {
     "ends_at_local", "starts_at", "ends_at", "status", "cover_url", "created_at",
     "team_id",  # Addendum A: on every event object, null for no team (DECISIONS 51)
 }
+EVENT_KEYS |= {"tax_rate_bps"}  # Addendum B (DECISIONS 89/90)
 TICKET_TYPE_KEYS = {
     "id", "event_id", "name", "price_cents", "quantity", "max_per_order",
     "sales_start", "sales_end", "remaining", "created_at",
 }
+TICKET_TYPE_KEYS |= {"fee_cents"}  # Addendum B (DECISIONS 89/90)
 PAGE_KEYS = {"items", "next_cursor"}
 
 DEFAULT_EVENT = {
@@ -467,11 +469,14 @@ ORDER_KEYS = {
     "id", "event_id", "user_id", "status", "items", "total_cents", "expires_at",
     "paid_at", "card_last4", "created_at",
 }
+ORDER_KEYS |= {"subtotal_cents", "discount_cents", "fees_cents", "tax_cents"}  # Addendum B (DECISIONS 89/90)
 ORDER_ITEM_KEYS = {"ticket_type_id", "quantity", "unit_price_cents"}
+ORDER_ITEM_KEYS |= {"unit_discount_cents", "unit_fee_cents", "unit_tax_cents"}  # Addendum B (DECISIONS 89/90)
 TICKET_KEYS = {
     "id", "order_id", "event_id", "ticket_type_id", "holder_email", "holder_name",
     "code", "price_cents", "status", "checked_in_at", "created_at",
 }
+TICKET_KEYS |= {"price_paid_cents", "fee_cents", "tax_cents", "refunded_cents"}  # Addendum B (DECISIONS 89/90)
 ORDER_STATUSES = {"pending", "paid", "cancelled", "expired", "partially_refunded", "refunded"}
 CODE_RE = re.compile(r"^[A-Za-z0-9_-]{22,}$")
 ORDER_HOLD_SECONDS = int(os.environ.get("ORDER_HOLD_SECONDS", "600"))
@@ -542,6 +547,14 @@ def paid_order(client: httpx.Client, token: str, event_id: str, items) -> dict:
     return r.json()
 
 
+def order_item(tt, quantity: int, unit_price: int, discount: int = 0, fee: int = 0,
+               tax: int = 0) -> dict:
+    """The expected order item object (DECISIONS 38, 90). tt is a ticket type or an id."""
+    return {"ticket_type_id": tt["id"] if isinstance(tt, dict) else tt, "quantity": quantity,
+            "unit_price_cents": unit_price, "unit_discount_cents": discount,
+            "unit_fee_cents": fee, "unit_tax_cents": tax}
+
+
 def assert_order_shape(order, status: str | None = None, event_id: str | None = None,
                        user_id: str | None = None) -> None:
     assert isinstance(order, dict) and set(order.keys()) == ORDER_KEYS, (
@@ -555,8 +568,16 @@ def assert_order_shape(order, status: str | None = None, event_id: str | None = 
         assert isinstance(it, dict) and set(it.keys()) == ORDER_ITEM_KEYS, f"bad item {it!r}"
         assert isinstance(it["ticket_type_id"], str)
         assert_int(it["quantity"], "quantity")
-        assert_int(it["unit_price_cents"], "unit_price_cents")
-    assert order["total_cents"] == sum(i["quantity"] * i["unit_price_cents"] for i in order["items"]), order
+        for k in ORDER_ITEM_KEYS - {"ticket_type_id"}:
+            assert_int(it[k], k)
+    # Addendum B: each money field is the sum over items; total = subtotal - discount + fees + tax.
+    its = order["items"]
+    for field, unit in (("subtotal_cents", "unit_price_cents"), ("discount_cents", "unit_discount_cents"),
+                        ("fees_cents", "unit_fee_cents"), ("tax_cents", "unit_tax_cents")):
+        assert_int(order[field], field)
+        assert order[field] == sum(i["quantity"] * i[unit] for i in its), (field, order)
+    assert order["total_cents"] == (order["subtotal_cents"] - order["discount_cents"]
+                                    + order["fees_cents"] + order["tax_cents"]), order
     for k in ("expires_at", "paid_at"):
         if order[k] is not None:
             assert_ts(order[k])
@@ -578,6 +599,13 @@ def assert_ticket_shape(ticket, order_id: str | None = None, holder: dict | None
     assert isinstance(ticket["code"], str) and CODE_RE.match(ticket["code"]), ticket
     assert ticket["status"] in ("valid", "void", "checked_in"), ticket
     assert_int(ticket["price_cents"], "price_cents")
+    for k in ("price_paid_cents", "fee_cents", "tax_cents"):
+        assert_int(ticket[k], k)
+    assert ticket["price_cents"] == ticket["price_paid_cents"], ticket  # DECISIONS 89
+    if ticket["status"] == "void":
+        assert_int(ticket["refunded_cents"], "refunded_cents")
+    else:
+        assert ticket["refunded_cents"] is None, ticket
     if ticket["checked_in_at"] is not None:
         assert_ts(ticket["checked_in_at"])
     assert_ts(ticket["created_at"])
@@ -887,6 +915,7 @@ LEDGER_ENTRY_KEYS = {"id", "order_id", "event_id", "refund_id", "type", "amount_
                      "created_at"}                                                     # DECISIONS 76
 LEDGER_PAGE_KEYS = {"items", "next_cursor", "summary"}
 SUMMARY_KEYS = {"gross_cents", "refunded_cents", "net_cents"}
+SUMMARY_KEYS |= {"fees_cents", "tax_cents"}  # Addendum B (DECISIONS 89/90, 93)
 
 
 def poll_until(fn, timeout: float = 10.0, interval: float = 0.2):
@@ -1057,11 +1086,22 @@ def ledger_all(client: httpx.Client, token: str, org_id: str, limit: int | None 
     return [e for p in pages for e in p["items"]], summaries[0]
 
 
-def summary_of(entries: list[dict]) -> dict:
-    """The summary a list of ledger entries should produce."""
+def summary_of(entries: list[dict], fees_cents: int = 0, tax_cents: int = 0) -> dict:
+    """The summary a list of ledger entries should produce.
+
+    Fees and tax can't be derived from entries alone; pass them when the data has any
+    (Addendum B, DECISIONS 93). They default to 0 for fee-free, tax-free data.
+    """
     gross = sum(e["amount_cents"] for e in entries if e["type"] == "payment")
     refunded = sum(e["amount_cents"] for e in entries if e["type"] == "refund")
-    return {"gross_cents": gross, "refunded_cents": refunded, "net_cents": gross - refunded}
+    return {"gross_cents": gross, "refunded_cents": refunded, "net_cents": gross - refunded,
+            "fees_cents": fees_cents, "tax_cents": tax_cents}
+
+
+def summary(gross: int, refunded: int, fees: int = 0, tax: int = 0) -> dict:
+    """An expected ledger summary (net is derived). fees/tax default to 0."""
+    return {"gross_cents": gross, "refunded_cents": refunded, "net_cents": gross - refunded,
+            "fees_cents": fees, "tax_cents": tax}
 
 
 # ---- event cancellation and check-in ---------------------------------------

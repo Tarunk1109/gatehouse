@@ -16,6 +16,7 @@ Note (W4): raising `quantity` also releases units to the waitlist (DECISIONS 81)
 from __future__ import annotations
 
 from conftest import (
+    order_item,
     ORDER_HOLD_SECONDS,
     PAST_EVENT,
     assert_error,
@@ -71,7 +72,7 @@ def _promoted(client, user, tok, eid, tt_id, price):
     o = orders[0]
     status = "paid" if price == 0 else "pending"
     assert_order_shape(o, status=status, event_id=eid, user_id=user["id"])
-    assert o["items"] == [{"ticket_type_id": tt_id, "quantity": 1, "unit_price_cents": price}], o
+    assert o["items"] == [order_item(tt_id, 1, price)], o
     assert o["total_cents"] == price
     if price == 0:
         assert o["expires_at"] is None

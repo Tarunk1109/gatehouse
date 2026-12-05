@@ -108,7 +108,7 @@ def load_event(ctx, access: Access, path_name: str = "event_id") -> dict:
     event = one(
         ctx.db,
         "SELECT e.id, e.seq, e.org_id, e.team_id, e.title, e.description, e.timezone,"
-        " e.starts_at_local, e.ends_at_local, e.starts_at, e.ends_at, e.status, e.created_at,"
+        " e.starts_at_local, e.ends_at_local, e.starts_at, e.ends_at, e.status, e.tax_rate_bps, e.created_at,"
         " EXISTS (SELECT 1 FROM event_covers c WHERE c.event_id = e.id) AS has_cover,"
         " event_led(e.team_id, :lead_all, CAST(:lead_teams AS uuid[])) AS led"
         " FROM events e"
@@ -125,7 +125,8 @@ def load_org_order(ctx, access: Access, path_name: str = "order_id") -> dict:
     """An order of this org whose event the caller covers. Adds `team_id`, `led`. 404 otherwise."""
     order = one(
         ctx.db,
-        "SELECT o.id, o.seq, o.user_id, o.event_id, o.org_id, o.total_cents, o.status,"
+        "SELECT o.id, o.seq, o.user_id, o.event_id, o.org_id, o.subtotal_cents, o.discount_cents,"
+        " o.fees_cents, o.tax_cents, o.total_cents, o.status,"
         " o.expires_at, o.paid_at, o.card_last4, o.created_at, e.team_id,"
         " event_led(e.team_id, :lead_all, CAST(:lead_teams AS uuid[])) AS led"
         " FROM orders o JOIN events e ON e.id = o.event_id"

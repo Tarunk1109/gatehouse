@@ -51,6 +51,7 @@ def event(row: dict) -> dict:
         "ends_at": fmt(row["ends_at"]),
         "status": row["status"],
         "team_id": str(row["team_id"]) if row["team_id"] is not None else None,
+        "tax_rate_bps": int(row["tax_rate_bps"]),
         "cover_url": cover_url(row["id"], bool(row.get("has_cover"))),
         "created_at": fmt(row["created_at"]),
     }
@@ -62,6 +63,7 @@ def ticket_type(row: dict) -> dict:
         "event_id": str(row["event_id"]),
         "name": row["name"],
         "price_cents": int(row["price_cents"]),
+        "fee_cents": int(row["fee_cents"]),
         "quantity": int(row["quantity"]),
         "max_per_order": int(row["max_per_order"]),
         "sales_start": fmt(row["sales_start"]),
@@ -80,6 +82,9 @@ def order_item(row: dict) -> dict:
         "ticket_type_id": str(row["ticket_type_id"]),
         "quantity": int(row["quantity"]),
         "unit_price_cents": int(row["unit_price_cents"]),
+        "unit_discount_cents": int(row["unit_discount_cents"]),
+        "unit_fee_cents": int(row["unit_fee_cents"]),
+        "unit_tax_cents": int(row["unit_tax_cents"]),
     }
 
 
@@ -91,6 +96,10 @@ def order(row: dict, items: list[dict]) -> dict:
         "user_id": str(row["user_id"]),
         "status": row["status"],
         "items": [order_item(i) for i in items],
+        "subtotal_cents": int(row["subtotal_cents"]),
+        "discount_cents": int(row["discount_cents"]),
+        "fees_cents": int(row["fees_cents"]),
+        "tax_cents": int(row["tax_cents"]),
         "total_cents": int(row["total_cents"]),
         "expires_at": fmt(row["expires_at"]),
         "paid_at": fmt(row["paid_at"]),
@@ -110,6 +119,10 @@ def ticket(row: dict) -> dict:
         "holder_name": row["holder_name"],
         "code": row["code"],
         "price_cents": int(row["price_cents"]),
+        "price_paid_cents": int(row["price_cents"]),
+        "fee_cents": int(row["fee_cents"]),
+        "tax_cents": int(row["tax_cents"]),
+        "refunded_cents": int(row["refunded_cents"]) if row["refunded_cents"] is not None else None,
         "status": row["status"],
         "checked_in_at": fmt(row["checked_in_at"]),
         "created_at": fmt(row["created_at"]),
@@ -167,11 +180,15 @@ def ledger_entry(row: dict) -> dict:
     }
 
 
-def ledger_summary(gross_cents: int, refunded_cents: int) -> dict:
+def ledger_summary(gross_cents: int, refunded_cents: int, fees_cents: int = 0,
+                   tax_cents: int = 0) -> dict:
+    """fees_cents / tax_cents: charged and not refunded (Addendum B)."""
     return {
         "gross_cents": int(gross_cents),
         "refunded_cents": int(refunded_cents),
         "net_cents": int(gross_cents) - int(refunded_cents),
+        "fees_cents": int(fees_cents),
+        "tax_cents": int(tax_cents),
     }
 
 

@@ -23,6 +23,8 @@ TeamRef = text(0, 200)
 Price = Annotated[int, Field(ge=0, le=100_000_000)]
 Quantity = Annotated[int, Field(ge=1, le=1_000_000)]
 MaxPerOrder = Annotated[int, Field(ge=1, le=1_000)]
+Fee = Annotated[int, Field(ge=0, le=100_000_000)]
+TaxRate = Annotated[int, Field(ge=0, le=2_500)]
 
 
 class EventCreateBody(StrictModel):
@@ -32,6 +34,7 @@ class EventCreateBody(StrictModel):
     starts_at_local: LocalTime
     ends_at_local: LocalTime
     team_id: TeamRef | None = None
+    tax_rate_bps: TaxRate = 0
 
 
 class EventPatchBody(StrictModel):
@@ -41,6 +44,7 @@ class EventPatchBody(StrictModel):
     starts_at_local: LocalTime = None
     ends_at_local: LocalTime = None
     team_id: TeamRef | None = None
+    tax_rate_bps: TaxRate = None
 
 
 class TicketTypeCreateBody(StrictModel):
@@ -50,6 +54,7 @@ class TicketTypeCreateBody(StrictModel):
     max_per_order: MaxPerOrder = 10
     sales_start: UtcTime | None = None
     sales_end: UtcTime | None = None
+    fee_cents: Fee = 0
 
 
 class TicketTypePatchBody(StrictModel):
@@ -59,3 +64,4 @@ class TicketTypePatchBody(StrictModel):
     max_per_order: MaxPerOrder = None
     sales_start: UtcTime | None = None
     sales_end: UtcTime | None = None
+    fee_cents: Fee = None

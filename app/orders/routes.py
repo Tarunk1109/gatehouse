@@ -102,8 +102,7 @@ def my_orders(ctx):
     page = ctx.page()
     rows = all_rows(
         ctx.db,
-        "SELECT id, seq, user_id, event_id, org_id, total_cents, status, expires_at, paid_at,"
-        " card_last4, created_at FROM orders"
+        f"SELECT {service.ORDER_COLUMNS} FROM orders"
         " WHERE user_id = :u AND seq > :after ORDER BY seq LIMIT :lim",
         u=user["id"], after=page.after, lim=page.fetch,
     )
@@ -115,8 +114,7 @@ def my_tickets(ctx):
     page = ctx.page()
     rows = all_rows(
         ctx.db,
-        "SELECT id, seq, order_id, event_id, ticket_type_id, holder_email, holder_name, code,"
-        " price_cents, status, checked_in_at, created_at FROM tickets"
+        f"SELECT {service.TICKET_COLUMNS} FROM tickets"
         " WHERE holder_email = :em AND seq > :after ORDER BY seq LIMIT :lim",
         em=user["email"], after=page.after, lim=page.fetch,
     )
@@ -129,8 +127,7 @@ def org_orders(ctx):
     page = ctx.page()
     rows = all_rows(
         ctx.db,
-        "SELECT o.id, o.seq, o.user_id, o.event_id, o.org_id, o.total_cents, o.status,"
-        " o.expires_at, o.paid_at, o.card_last4, o.created_at"
+        f"SELECT {service.prefixed(service.ORDER_COLUMNS, 'o')}"
         " FROM orders o JOIN events e ON e.id = o.event_id"
         " WHERE o.org_id = :org AND o.seq > :after"
         " AND event_covered(e.team_id, :vis_all, CAST(:vis_teams AS uuid[]))"

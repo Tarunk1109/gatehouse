@@ -21,6 +21,7 @@ import time
 from datetime import datetime, timedelta, timezone
 
 from conftest import (
+    order_item,
     CODE_RE,
     DECLINED_CARD,
     GOOD_CARD,
@@ -99,8 +100,8 @@ def test_order_create(client):
     assert_order_shape(order, status="pending", event_id=ev["id"], user_id=buyer["id"])
     assert body["tickets"] == []
     assert order["items"] == [
-        {"ticket_type_id": a["id"], "quantity": 2, "unit_price_cents": 2500},
-        {"ticket_type_id": b["id"], "quantity": 1, "unit_price_cents": 1000},
+        order_item(a["id"], 2, 2500),
+        order_item(b["id"], 1, 1000),
     ]
     assert order["total_cents"] == 6000 and type(order["total_cents"]) is int
     assert order["paid_at"] is None and order["card_last4"] is None
@@ -278,8 +279,8 @@ def test_max_per_order_merged(client):
     # Split lines within the limit are merged into one item.
     o = create_order(client, b_tok, eid, lines((a, 2), (d, 4), (a, 2), (d, 6)))["order"]
     assert o["items"] == [
-        {"ticket_type_id": a["id"], "quantity": 4, "unit_price_cents": 300},
-        {"ticket_type_id": d["id"], "quantity": 10, "unit_price_cents": 100},
+        order_item(a["id"], 4, 300),
+        order_item(d["id"], 10, 100),
     ]
     assert o["total_cents"] == 4 * 300 + 10 * 100
     assert public_remaining(client, eid) == {a["id"]: 96, d["id"]: 90, c["id"]: 2}
@@ -352,7 +353,7 @@ def test_free_order(client):
     assert order["expires_at"] is None
     assert_ts(order["paid_at"])
     assert order["card_last4"] is None
-    assert order["items"] == [{"ticket_type_id": free["id"], "quantity": 3, "unit_price_cents": 0}]
+    assert order["items"] == [order_item(free["id"], 3, 0)]
     assert len(tickets) == 3
     for t in tickets:
         assert_ticket_shape(t, order_id=order["id"], holder=buyer)

@@ -10,6 +10,7 @@ Append one line per event as it happens. This feeds the Harness Engineering Repo
 | P2 Orders core | 12:59 | Clean `down -v && up` healthy in 6 s. 93 passed, 2 skipped; docker tests (R2 restart, R3 env) 2 passed. New: D1-D17, D19-D25, E14-E16 (moved from P1), R5/R6 matrices over the 7 order routes, R9 on 3 new lists. Concurrency: 200 buyers on quantity 50 sold exactly 50 (150 got `sold_out`), then 50 concurrent pays gave 50 tickets and 50 ledger rows; 50 same-key creates gave one order; 50 concurrent pays of one order gave one 200 and one ledger row; pay/cancel/decline races and a mixed multi-line buy/pay/cancel run all green. `reconcile.sql` returned 0 rows after every concurrency test and on the final DB. Tests passed on first run, so the suite caught no app bugs this phase. No errors or secrets in logs. |
 | PA Teams (Addendum A) | 13:40 | Plan approved by the human with no changes, then built 13:20-13:35. Clean `down -v && up` healthy in 6 s. 118 passed, 2 skipped; docker tests (R2 restart, R3 env) 3 passed. New: TA1-TA18, R5/R6 matrices over the 7 team routes, R9 on both team lists (101 items). Concurrency: 4 rounds of 25 simultaneous A-under-B/B-under-A pairs gave exactly one 200 and one `team_cycle` per pair; 17 three-way cycles; 25 depth races (exactly one winner, loser `team_too_deep`); a 50-move random storm left the tree acyclic and at most 5 deep. `reconcile.sql` (now with team depth checks) returned 0 rows. Existing 93 tests stayed green. Tests passed on first run, so the suite caught no app bugs this phase. No errors or secrets in logs. |
 | P3 Money + queue | 14:14 | Clean `down -v && up` healthy in 8 s. 153 passed, 2 skipped; docker tests (R2 restart, R3 env) 2 passed. New (35 tests, one test-writer run): F1-F6, ledger half of F7, L1-L3, W1-W6, E9, E17-E19, C1-C3, TA19, TA20, TA12 P3 extension, TA23-TA25 (PA open items), R5/R6 matrices over the 7 P3 routes, R9 on the ledger (101 entries). Concurrency: 4 bursts of 51-70 mixed buy/pay/refund/cancel/event-cancel requests over 3 events, a 50-way same-key refund race (one refund, one ledger entry), overlapping-refund races, 30 waitlist joins then 3 waves of 50 releases (one promotion per unit, nobody twice), 50 same-code check-ins (exactly one 200). `reconcile.sql` (now with P-8, `refunded_cents`, refund/ledger, order-status and cancelled-event checks) returned 0 rows after every concurrency test, on the final DB and after restart. Migration 003 adds `tickets.refunded_cents` to prepare Addendum B. Refund 400-before-409 kept per the spec over the P3 instruction (DECISIONS 88). Tests caught 1 app bug (below). No 500s or secrets in logs. |
+| PB1 Fees and tax (Addendum B) | 14:43 | Plan approved by the human with 2 changes (below). Clean `down -v && up` healthy. 162 passed, 2 skipped. New: FT1-FT9 (9 tests in `test_fees_tax.py`, incl. exact-half rounding 136.5 -> 137 and per-ticket rounding 3 x 137 = 411). Existing tests updated only where Addendum B changes the contract: exact key sets in conftest gained the new fields, item/summary literals gained zero fees and tax, and the pagination int check allows `refunded_cents: null` on live tickets. Migration 004. `reconcile.sql` gained 4 pricing checks, 0 rows. No secrets in logs. |
 | P4 Edge | | |
 | P5 Hardening | | |
 | P6 Ship | | |
@@ -24,6 +25,7 @@ Append one line per event as it happens. This feeds the Harness Engineering Repo
 | 12:37 | Codex | [medium] Trailing slash gave 307 with no error envelope | `redirect_slashes=False`; `test_trailing_slash_no_redirect` |
 | 12:37 | Codex | [medium] Hardcoded default DB password in compose | `init` service generates secrets into a volume, `POSTGRES_PASSWORD_FILE` + app file read; `test_no_hardcoded_db_credentials` |
 | 14:10 | tests | [TA25] Event create/PATCH semantic 400s (unknown timezone, DST gap, end before start) ran after the team permission check, so staff got 403 instead of 400 (decision 86) | Resolve times / merge the PATCH in the route before the `team_id` lookup and rights; `test_event_body_400_before_team_403` |
+| 14:40 | reconcile | New PB1 check used a row comparison against a 2-column subquery (`IS DISTINCT FROM (SELECT a, b ...)`), a SQL error that failed every concurrency test's reconcile | Rewrote as a `CROSS JOIN LATERAL`; no app change |
 | 12:12 | tests | test-writer's `test_me` sent `Authorization: Bearer ` (trailing space); httpx refuses to send it, so the case could never run | Removed that one case from the test (same as the `Bearer` case after header whitespace stripping); no app change |
 
 ## Human overrides of the AI
@@ -31,11 +33,13 @@ Append one line per event as it happens. This feeds the Harness Engineering Repo
 |---|---|---|---|
 | 11:41 | Paginate on (created_at, id) | Paginate on seq bigserial | Rows in one transaction share now(), so order inside a batch would be random |
 | 11:41 | Rate limit at the 12th attempt | Block the 11th attempt | Closer to the literal spec wording |
+| 14:20 | PB plan: `GET /me/orders` returns order objects without tickets | `/me/orders` items also carry tickets, with `code` omitted on tickets someone else holds (TR6) | B.md says `/me/orders` still shows the buyer every ticket of their order, but without the code |
+| 14:20 | PB plan: security-reviewer subagent after PB4 | Skipped; Codex does the security review | Avoid a duplicate review |
 
 ## Addenda
 | Addendum | Arrived | Implemented | Minutes | Tests added |
 |---|---|---|---|---|
-| B: Promo codes, transfers, seats and fees | during P3 (saved to `docs/addenda/B.md`) | not yet: P3 prepared it with per-ticket `refunded_cents` (migration 003, DECISIONS 87) | | |
+| B: Promo codes, transfers, seats and fees | during P3 (saved to `docs/addenda/B.md`) | in progress: plan 14:00-14:26, PB1 fees and tax 14:43 | | 9 so far (FT1-FT9) |
 | A: Teams | 12:58 (during the P2 gate run) | 13:40 (gate green; plan 13:00-13:15, build 13:20-13:35) | 42 | 25 (13 contract, 6 visibility/security incl. R5/R6 team matrices, 3 concurrency, 3 pagination) |
 
 ## Final numbers (fill at P6)

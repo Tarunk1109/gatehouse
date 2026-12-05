@@ -149,3 +149,18 @@ the spec wins, then the CLAUDE.md amendments, then the plan.
 
 87. **`refunded_cents` per ticket** (migration 003): every void ticket stores `refunded_cents`, the amount paid back for it. For now it equals the ticket's `price_cents`; free and complimentary tickets voided by an event cancellation record 0. A DB CHECK enforces `status = 'void'` if and only if `refunded_cents` is set. A refund's `amount_cents` is the sum of its tickets' `refunded_cents`, and `reconcile.sql` checks the ledger's refunded total against the sum of `refunded_cents` over every void ticket, never against recomputed prices (Addendum B's ledger rule).
 88. **Refund 400 before 409:** the P3 instruction listed `invalid_order_state` before the "ticket of another order" 400. The spec's global priority (401 > 404 > 403 > 400 > 409) wins, so decision 73 stands: the 400 comes first, then `invalid_order_state`, `already_refunded`, `ticket_checked_in`. The two orders differ only when one request has both problems.
+
+## Plan conflicts (Addendum B)
+
+| # | Plan said | We do | Why |
+|---|---|---|---|
+| P-9 | Addenda go in the buffer after P5 (PLAN §3) | Phase PB (Addendum B) runs now, in 4 slices (fees and tax, promo codes, transfers, seats), each with its own gate and commit. Plan: `docs/plans/PB.md` | Codex builds P4 in parallel; finished slices are safe if time runs out. |
+| P-10 | Lock order: key > org > event > orders > tickets > ticket types > waitlist > inserts (CLAUDE.md rule 5) | Same order, with **seats** after ticket types (taken only while their ticket type is locked) and **promo codes** (id asc) after seats, before waitlist. A transfer takes event FOR SHARE, then the ticket | Releasing an order already holds ticket type locks when it gives a redemption back, so promo rows must come after ticket types or create and release could deadlock. |
+
+## Fees and tax (Addendum B, PB1)
+
+89. **Ticket `price_cents`** stays on ticket objects and now means the price paid for that ticket (after any promo discount); it always equals the new `price_paid_cents`. Tickets also carry `fee_cents`, `tax_cents` and `refunded_cents` (null unless the ticket is void).
+90. **Order shape additions:** `subtotal_cents`, `discount_cents`, `fees_cents`, `tax_cents` next to `total_cents`. Each item gains `unit_discount_cents`, `unit_fee_cents` and `unit_tax_cents` (per ticket); `unit_price_cents` stays the ticket type's price before discount. Every ticket in one item has the same values, so the order sums are `quantity x unit value` summed over items.
+91. **Prices are fixed at order creation**, on the order's items, read from the locked ticket type rows and the event's tax rate at that moment. Tickets copy them when issued (at pay, or at once for a free order). A later price, fee or tax rate change never touches an existing order, pending ones included.
+92. **Waitlist promotions** are priced at the ticket type's current price and fee and the event's current tax rate, with no promo code. The promoted order is `paid` at once only when its total (price + fee + tax) is 0.
+93. **Ledger `summary.fees_cents` / `tax_cents`:** fees and tax of every order that was ever paid, minus the fee and tax parts paid back (refunds pay back tax, event cancellations pay back fee and tax). They use the same lead scope as the rest of `summary`.

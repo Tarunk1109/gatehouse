@@ -319,7 +319,8 @@ def test_cross_tenant_404_matrix_p3(client):
     a_events = {eid, t.gone["id"]}
     assert a_entries and {e["event_id"] for e in a_entries} <= a_events
     assert {e["event_id"] for e in b_entries} == {ev_b}
-    assert b_summary == {"gross_cents": 1800, "refunded_cents": 0, "net_cents": 1800}
+    assert b_summary == {"gross_cents": 1800, "refunded_cents": 0, "net_cents": 1800,
+                         "fees_cents": 0, "tax_cents": 0}
     assert not ({e["id"] for e in a_entries} & {e["id"] for e in b_entries})
     assert_ledger_page(get_ledger(client, x_tok, bid))
 

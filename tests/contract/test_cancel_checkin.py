@@ -237,7 +237,7 @@ def test_cancel_cascade(client):
 
     entries_before, summary_before = ledger_all(client, o_tok, oid)
     assert summary_before == {"gross_cents": 4500 + 4000 + 1000 + 300 + 1000, "refunded_cents": 3000,
-                              "net_cents": 10800 - 3000}
+                              "net_cents": 10800 - 3000, "fees_cents": 0, "tax_cents": 0}
 
     ev_out = _assert_cancelled_response(cancel_event(client, o_tok, oid, eid), oid)
     assert ev_out["id"] == eid
@@ -276,7 +276,8 @@ def test_cancel_cascade(client):
         (o1["order"]["id"], 4500), (o2["order"]["id"], 2000), (o8["order"]["id"], 300)])
     assert summary_after == {"gross_cents": summary_before["gross_cents"],
                              "refunded_cents": summary_before["refunded_cents"] + 6800,
-                             "net_cents": summary_before["net_cents"] - 6800}
+                             "net_cents": summary_before["net_cents"] - 6800,
+                             "fees_cents": 0, "tax_cents": 0}
     assert ledger_rows(o1["order"]["id"]) == [("payment", 4500), ("refund", 4500)]
     assert ledger_rows(o2["order"]["id"]) == [("payment", 4000), ("refund", 2000), ("refund", 2000)]
     assert ledger_rows(o4["order"]["id"]) == []

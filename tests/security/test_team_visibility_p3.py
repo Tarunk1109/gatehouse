@@ -222,7 +222,7 @@ def test_lead_ledger(client):
         first = assert_ledger_page(get_ledger(client, tok, oid, limit=1))
         assert first["summary"] == summary_of(want)
         assert first["items"] == want[:1]
-    assert ledger_all(client, empty_lead, oid) == ([], {"gross_cents": 0, "refunded_cents": 0, "net_cents": 0})
+    assert ledger_all(client, empty_lead, oid) == ([], {"gross_cents": 0, "refunded_cents": 0, "net_cents": 0, "fees_cents": 0, "tax_cents": 0})
 
     # Staff who lead nothing: 403, even with bad list params. Outsiders: 404.
     for name in ("free", "mem_music", "mem_tor", "mem_jazz", "multi"):
@@ -241,7 +241,7 @@ def test_lead_ledger(client):
     assert entries == want and summary == summary_of(want)
     # lead_sports still leads Sports (now empty of events): 200, empty, zero summary.
     assert ledger_all(client, t.tok("lead_sports"), oid) == \
-        ([], {"gross_cents": 0, "refunded_cents": 0, "net_cents": 0})
+        ([], {"gross_cents": 0, "refunded_cents": 0, "net_cents": 0, "fees_cents": 0, "tax_cents": 0})
     # Removed from its last team by the owner, a former lead gets 403.
     assert remove_team_member(client, o_tok, oid, t.sports["id"], t.uid("lead_sports")).status_code == 204
     assert_error(get_ledger(client, t.tok("lead_sports"), oid), 403, "forbidden")

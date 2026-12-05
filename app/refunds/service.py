@@ -3,9 +3,11 @@
 Lock order (CLAUDE.md rule 5): idempotency key > event FOR SHARE > order >
 tickets (id asc) > ticket types (id asc) > waitlist (via promote) > inserts.
 
-Every voided ticket records `refunded_cents` (its issue price for now; Addendum
-B adds tax and fees). A refund's `amount_cents` is the sum of its tickets'
-`refunded_cents`, and that is what goes in the ledger.
+Every voided ticket records `refunded_cents`, the amount paid back for it
+(Addendum B): price paid + tax for a refund, price paid + fee + tax for an event
+cancellation. A refund's `amount_cents` is the sum of its tickets'
+`refunded_cents`, and that is what goes in the ledger. `fee_cents` / `tax_cents`
+on the refund record the fee and tax parts paid back (ledger summary).
 """
 from sqlalchemy.engine import Connection
 
@@ -30,8 +32,11 @@ def record_refund(db: Connection, order: dict, ticket_ids: list, reason: str) ->
     at it, and write its ledger entry. Returns the refund row."""
     row = one(
         db,
-        "INSERT INTO refunds (org_id, order_id, amount_cents, ticket_ids, reason)"
+        "INSERT INTO refunds (org_id, order_id, amount_cents, fee_cents, tax_cents, ticket_ids,"
+        " reason)"
         " SELECT :org, :o, coalesce(sum(t.refunded_cents), 0),"
+        "        CASE WHEN :reason = 'event_cancelled' THEN coalesce(sum(t.fee_cents), 0) ELSE 0 END,"
+        "        coalesce(sum(t.tax_cents), 0),"
         "        coalesce(array_agg(t.id ORDER BY t.seq), '{}'), :reason"
         " FROM tickets t WHERE t.id = ANY(CAST(:ids AS uuid[]))"
         " RETURNING id, order_id, amount_cents, ticket_ids, created_at",
@@ -94,7 +99,8 @@ def refund(db: Connection, user: dict, order_id, key: str, ticket_ids: list[str]
     tts = inventory.lock_ticket_types(db, lines.keys())
 
     # Void, refund, ledger, release (which promotes), order status, webhook.
-    execute(db, "UPDATE tickets SET status = 'void', refunded_cents = price_cents"
+    # Fees are not refunded (Addendum B): price paid + tax.
+    execute(db, "UPDATE tickets SET status = 'void', refunded_cents = price_cents + tax_cents"
                 " WHERE id = ANY(CAST(:ids AS uuid[]))", ids=ticket_ids)
     refund_row = record_refund(db, order, ticket_ids, "refund")
     inventory.release(db, tts, lines, sold=True)

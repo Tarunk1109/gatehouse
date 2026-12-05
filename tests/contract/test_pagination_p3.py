@@ -127,7 +127,7 @@ def test_pagination_contract_ledger(client):
 def test_pagination_small_lists_ledger(client):
     _, tok, org = owner_with_org(client)
     oid = org["id"]
-    zero = {"gross_cents": 0, "refunded_cents": 0, "net_cents": 0}
+    zero = {"gross_cents": 0, "refunded_cents": 0, "net_cents": 0, "fees_cents": 0, "tax_cents": 0}
     for limit in (None, 1, 100, 1000):
         params = {} if limit is None else {"limit": limit}
         assert assert_ledger_page(get_ledger(client, tok, oid, **params)) == \
@@ -142,6 +142,7 @@ def test_pagination_small_lists_ledger(client):
         assert [(e["type"], e["order_id"], e["amount_cents"]) for e in body["items"]] == \
             [("payment", p["order"]["id"], 1234)]
         assert body["next_cursor"] is None
-        assert body["summary"] == {"gross_cents": 1234, "refunded_cents": 0, "net_cents": 1234}
+        assert body["summary"] == {"gross_cents": 1234, "refunded_cents": 0, "net_cents": 1234,
+                                   "fees_cents": 0, "tax_cents": 0}
     assert_error(get_ledger(client, tok, oid, limit=0), 400, "validation_error")
     assert_error(get_ledger(client, tok, oid, cursor="bogus"), 400, "validation_error")

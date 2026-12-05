@@ -16,6 +16,7 @@ from collections import Counter
 import httpx
 
 from conftest import (
+    order_item,
     DECLINED_CARD,
     GOOD_CARD,
     assert_error,
@@ -142,7 +143,7 @@ def test_no_oversell_200_clients(client):
         assert_error(r, 409, "sold_out")
     for (u, _), body in winners:
         assert_order_shape(body["order"], status="pending", event_id=eid, user_id=u["id"])
-        assert body["order"]["items"] == [{"ticket_type_id": tt["id"], "quantity": 1, "unit_price_cents": 1500}]
+        assert body["order"]["items"] == [order_item(tt["id"], 1, 1500)]
     order_ids = [b["order"]["id"] for _, b in winners]
     assert len(set(order_ids)) == 50
 

@@ -23,6 +23,7 @@ import random
 from collections import Counter
 
 from conftest import (
+    order_item,
     assert_error,
     assert_no_5xx,
     assert_order_shape,
@@ -360,7 +361,8 @@ def test_refund_overlap_race(client):
     assert ledger_rows(p2_id) == [("payment", 2200), ("refund", 2200)]
     entries, summary = ledger_all(client, o_tok, oid)
     assert summary == {"gross_cents": 9500, "refunded_cents": refund["amount_cents"] + 2200,
-                       "net_cents": 9500 - refund["amount_cents"] - 2200}
+                       "net_cents": 9500 - refund["amount_cents"] - 2200,
+                       "fees_cents": 0, "tax_cents": 0}
     assert sum(1 for e in entries if e["type"] == "refund") == 2
     assert reconcile_rows() == []
 
@@ -418,7 +420,7 @@ def test_waitlist_release_race(client):
             assert len(os_) == 1, (user["id"], os_)
             o = os_[0]
             assert_order_shape(o, event_id=eid, user_id=user["id"])
-            assert o["items"] == [{"ticket_type_id": tid, "quantity": 1, "unit_price_cents": 1000}]
+            assert o["items"] == [order_item(tid, 1, 1000)]
             out.append(o)
         return out
 

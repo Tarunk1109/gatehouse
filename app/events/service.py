@@ -32,7 +32,7 @@ def reload_event(db: Connection, org_id, event_id) -> dict | None:
     return one(
         db,
         "SELECT e.id, e.seq, e.org_id, e.team_id, e.title, e.description, e.timezone,"
-        " e.starts_at_local, e.ends_at_local, e.starts_at, e.ends_at, e.status, e.created_at,"
+        " e.starts_at_local, e.ends_at_local, e.starts_at, e.ends_at, e.status, e.tax_rate_bps, e.created_at,"
         " EXISTS (SELECT 1 FROM event_covers c WHERE c.event_id = e.id) AS has_cover"
         " FROM events e WHERE e.id = :id AND e.org_id = :org",
         id=event_id, org=org_id,
@@ -43,7 +43,7 @@ def load_public_event(db: Connection, event_id) -> dict | None:
     return one(
         db,
         "SELECT e.id, e.seq, e.org_id, e.team_id, e.title, e.description, e.timezone,"
-        " e.starts_at_local, e.ends_at_local, e.starts_at, e.ends_at, e.status, e.created_at,"
+        " e.starts_at_local, e.ends_at_local, e.starts_at, e.ends_at, e.status, e.tax_rate_bps, e.created_at,"
         " EXISTS (SELECT 1 FROM event_covers c WHERE c.event_id = e.id) AS has_cover"
         " FROM events e WHERE e.id = :id AND e.status = 'published'",
         id=event_id,
@@ -54,7 +54,7 @@ def load_ticket_type(db: Connection, event_id, tt_id) -> dict | None:
     """A ticket type scoped by its event."""
     return one(
         db,
-        "SELECT id, seq, event_id, org_id, name, price_cents, quantity, max_per_order,"
+        "SELECT id, seq, event_id, org_id, name, price_cents, fee_cents, quantity, max_per_order,"
         " sales_start, sales_end, sold_count, held_count, created_at"
         " FROM ticket_types WHERE id = :id AND event_id = :e",
         id=tt_id, e=event_id,
@@ -64,7 +64,7 @@ def load_ticket_type(db: Connection, event_id, tt_id) -> dict | None:
 def list_ticket_types(db: Connection, event_id) -> list[dict]:
     return all_rows(
         db,
-        "SELECT id, seq, event_id, org_id, name, price_cents, quantity, max_per_order,"
+        "SELECT id, seq, event_id, org_id, name, price_cents, fee_cents, quantity, max_per_order,"
         " sales_start, sales_end, sold_count, held_count, created_at"
         " FROM ticket_types WHERE event_id = :e ORDER BY seq",
         e=event_id,
@@ -124,7 +124,7 @@ def check_window(sales_start, sales_end) -> None:
 # ---------------------------------------------------------------- events
 
 def create_event(db: Connection, org_id, actor_id, title: str, description: str, tz_name: str,
-                 start_local: str, end_local: str, team_id=None) -> dict:
+                 start_local: str, end_local: str, team_id=None, tax_rate_bps: int = 0) -> dict:
     """team_id was already checked by the route (404, 403); re-checked here under the org lock."""
     starts_at, ends_at = resolve_times(tz_name, start_local, end_local)
     if team_id is not None:
@@ -134,11 +134,11 @@ def create_event(db: Connection, org_id, actor_id, title: str, description: str,
     row = one(
         db,
         "INSERT INTO events (org_id, team_id, title, description, timezone, starts_at_local,"
-        " ends_at_local, starts_at, ends_at)"
-        " VALUES (:org, :team, :t, :d, :tz, :sl, :el, :sa, :ea)"
+        " ends_at_local, starts_at, ends_at, tax_rate_bps)"
+        " VALUES (:org, :team, :t, :d, :tz, :sl, :el, :sa, :ea, :bps)"
         " RETURNING id",
         org=org_id, team=team_id, t=title, d=description, tz=tz_name, sl=start_local,
-        el=end_local, sa=starts_at, ea=ends_at,
+        el=end_local, sa=starts_at, ea=ends_at, bps=tax_rate_bps,
     )
     return reload_event(db, org_id, row["id"])
 
@@ -171,6 +171,10 @@ def update_event(db: Connection, org_id, actor_id, event_id, fields: dict) -> di
             if not can_move_team(access, current_team, new_team):
                 raise forbidden()
             execute(db, "UPDATE events SET team_id = :t WHERE id = :id", t=new_team, id=event_id)
+    if "tax_rate_bps" in fields:
+        # Existing orders keep the tax they were priced with (Addendum B).
+        execute(db, "UPDATE events SET tax_rate_bps = :b WHERE id = :id",
+                b=fields.pop("tax_rate_bps"), id=event_id)
     if fields:
         current = reload_event(db, org_id, event_id)
         merged = merge_event(current, fields)  # recomputed under the lock
@@ -213,7 +217,7 @@ def cancel_event(db: Connection, org_id, event_id) -> dict:
             e=event_id)
     voided = all_rows(
         db,
-        "UPDATE tickets SET status = 'void', refunded_cents = price_cents"
+        "UPDATE tickets SET status = 'void', refunded_cents = price_cents + fee_cents + tax_cents"
         " WHERE event_id = :e AND status <> 'void' RETURNING id, order_id, refunded_cents",
         e=event_id,
     )
@@ -253,15 +257,16 @@ def cancel_event(db: Connection, org_id, event_id) -> dict:
 # ---------------------------------------------------------------- ticket types
 
 def create_ticket_type(db: Connection, event: dict, name: str, price_cents: int, quantity: int,
-                       max_per_order: int, window: dict) -> dict:
+                       max_per_order: int, window: dict, fee_cents: int = 0) -> dict:
     _lock_event(db, event["id"], exclusive=False)
     row = one(
         db,
-        "INSERT INTO ticket_types (event_id, org_id, name, price_cents, quantity, max_per_order,"
-        " sales_start, sales_end)"
-        " VALUES (:e, :org, :n, :p, :q, :m, :ss, :se)"
+        "INSERT INTO ticket_types (event_id, org_id, name, price_cents, fee_cents, quantity,"
+        " max_per_order, sales_start, sales_end)"
+        " VALUES (:e, :org, :n, :p, :f, :q, :m, :ss, :se)"
         " RETURNING id",
-        e=event["id"], org=event["org_id"], n=name, p=price_cents, q=quantity, m=max_per_order,
+        e=event["id"], org=event["org_id"], n=name, p=price_cents, f=fee_cents, q=quantity,
+        m=max_per_order,
         ss=window.get("sales_start"), se=window.get("sales_end"),
     )
     return load_ticket_type(db, event["id"], row["id"])
@@ -276,11 +281,12 @@ def update_ticket_type(db: Connection, event_id, tt_id, fields: dict, window: di
     sales_end = window.get("sales_end", tt["sales_end"])
     check_window(sales_start, sales_end)  # re-checked against the locked row
     tt["price_cents"] = fields.get("price_cents", tt["price_cents"])
+    tt["fee_cents"] = fields.get("fee_cents", tt["fee_cents"])
     execute(
         db,
-        "UPDATE ticket_types SET name = :n, price_cents = :p, max_per_order = :m,"
+        "UPDATE ticket_types SET name = :n, price_cents = :p, fee_cents = :f, max_per_order = :m,"
         " sales_start = :ss, sales_end = :se WHERE id = :id",
-        n=fields.get("name", tt["name"]), p=tt["price_cents"],
+        n=fields.get("name", tt["name"]), p=tt["price_cents"], f=tt["fee_cents"],
         m=fields.get("max_per_order", tt["max_per_order"]),
         ss=sales_start, se=sales_end, id=tt_id,
     )

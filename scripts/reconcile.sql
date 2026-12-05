@@ -1,5 +1,5 @@
 -- Ledger, inventory, order, waitlist and team tree invariants (PLAN §4.7, Addendum A,
--- DECISIONS P-8). Zero rows means healthy. Refunded totals use tickets.refunded_cents
+-- DECISIONS P-8), plus Addendum B pricing, promo, transfer and seat invariants. Zero rows means healthy. Refunded totals use tickets.refunded_cents
 -- (the amount paid back per void ticket), never recomputed prices.
 -- Run: docker compose exec -T db psql -U gatehouse -d gatehouse < scripts/reconcile.sql
 -- Each row names the violated check and the offending resource.
@@ -121,4 +121,40 @@ HAVING (o.status = 'paid' AND count(*) FILTER (WHERE t.status = 'void') > 0)
 UNION ALL
 SELECT 'pending order on a cancelled event', o.id::text, o.status
   FROM orders o JOIN events e ON e.id = o.event_id
- WHERE e.status = 'cancelled' AND o.status = 'pending';
+ WHERE e.status = 'cancelled' AND o.status = 'pending'
+-- Addendum B, PB1: fees and tax
+UNION ALL
+SELECT 'order totals <> sum of its items', o.id::text,
+       format('sub=%s disc=%s fees=%s tax=%s total=%s', o.subtotal_cents, o.discount_cents,
+              o.fees_cents, o.tax_cents, o.total_cents)
+  FROM orders o
+  JOIN (SELECT order_id,
+               sum(quantity * unit_price_cents) AS sub,
+               sum(quantity * unit_discount_cents) AS disc,
+               sum(quantity * unit_fee_cents) AS fees,
+               sum(quantity * unit_tax_cents) AS tax
+          FROM order_items GROUP BY order_id) i ON i.order_id = o.id
+ WHERE (o.subtotal_cents, o.discount_cents, o.fees_cents, o.tax_cents)
+       IS DISTINCT FROM (i.sub, i.disc, i.fees, i.tax)
+UNION ALL
+SELECT 'ticket prices <> its order item unit values', t.id::text,
+       format('price=%s fee=%s tax=%s', t.price_cents, t.fee_cents, t.tax_cents)
+  FROM tickets t
+  JOIN order_items oi ON oi.order_id = t.order_id AND oi.ticket_type_id = t.ticket_type_id
+ WHERE (t.price_cents, t.fee_cents, t.tax_cents)
+       IS DISTINCT FROM (oi.unit_price_cents - oi.unit_discount_cents, oi.unit_fee_cents,
+                         oi.unit_tax_cents)
+UNION ALL
+SELECT 'complimentary ticket that costs something', t.id::text,
+       format('price=%s fee=%s tax=%s', t.price_cents, t.fee_cents, t.tax_cents)
+  FROM tickets t
+ WHERE t.order_id IS NULL AND (t.price_cents + t.fee_cents + t.tax_cents) <> 0
+UNION ALL
+SELECT 'refund fee/tax parts <> its tickets', r.id::text,
+       format('reason=%s fee=%s tax=%s', r.reason, r.fee_cents, r.tax_cents)
+  FROM refunds r
+  CROSS JOIN LATERAL (
+       SELECT CASE WHEN r.reason = 'event_cancelled' THEN coalesce(sum(t.fee_cents), 0) ELSE 0 END AS fee,
+              coalesce(sum(t.tax_cents), 0) AS tax
+         FROM tickets t WHERE t.refund_id = r.id) x
+ WHERE r.fee_cents <> x.fee OR r.tax_cents <> x.tax;

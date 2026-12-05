@@ -19,7 +19,7 @@ def lock_ticket_types(db: Connection, ids) -> dict:
     ordered = sorted({str(i) for i in ids})
     rows = all_rows(
         db,
-        "SELECT id, seq, event_id, org_id, name, price_cents, quantity, max_per_order,"
+        "SELECT id, seq, event_id, org_id, name, price_cents, fee_cents, quantity, max_per_order,"
         " sales_start, sales_end, sold_count, held_count, created_at"
         " FROM ticket_types WHERE id = ANY(CAST(:ids AS uuid[]))"
         " ORDER BY id FOR NO KEY UPDATE",
@@ -74,21 +74,25 @@ def promote(db: Connection, tts: dict) -> None:
     so `remaining` is never visibly above 0 while anyone is waiting. Nobody is
     promoted once the event has started or if it is not published.
     """
+    from app.orders import pricing
     from app.waitlist import service as waitlist  # lazy: waitlist -> orders -> inventory
 
     for tt_id in sorted(tts):
         tt = tts[tt_id]
         if remaining(tt) <= 0 or not waitlist.has_waiting(db, tt["id"]):
             continue
-        if not waitlist.promotion_open(db, tt["event_id"]):
-            continue
+        tax_rate_bps = waitlist.promotion_tax_rate(db, tt["event_id"])
+        if tax_rate_bps is None:
+            continue  # not published, or already started
+        # Current price, fee and tax, never a promo code (Addendum B). Free only at total 0.
+        unit = pricing.unit(tt["price_cents"], tt["fee_cents"], tax_rate_bps)
+        free = pricing.unit_total(unit) == 0
         while remaining(tt) > 0:
             user_id = waitlist.pop_first(db, tt["id"])
             if user_id is None:
                 break
-            free = tt["price_cents"] == 0
             _add(db, tt, held=0 if free else 1, sold=1 if free else 0)
-            waitlist.create_promoted_order(db, tt, user_id, free)
+            waitlist.create_promoted_order(db, tt, user_id, unit, free)
 
 
 def clear(db: Connection, tts: dict) -> None:

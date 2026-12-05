@@ -497,8 +497,45 @@ Agent C implements these names. Phase is when the test must be green.
 | TA23 | The org order list is strictly filtered by visibility (a staff buyer in teams doesn't see their own order there); buyers still see their own orders via `/me/orders` and `GET /orders/{id}` | `test_org_orders_strict_buyer_me` | P3 |
 | TA24 | Event `team_id: ""` on create and PATCH is 404, the same as any malformed id | `test_event_team_id_empty_404` | P3 |
 | TA25 | Event create/PATCH: body validation 400 comes before the team permission 403 | `test_event_body_400_before_team_403` | P3 |
+| FT1 | `fee_cents` 0–100,000,000 on ticket type create/PATCH (default 0); `tax_rate_bps` 0–2,500 on event create/PATCH (default 0); both on public responses | `test_fee_tax_fields` | PB1 |
+| FT2 | Per-ticket `price_paid_cents`, `fee_cents`, `tax_cents` with half-up tax rounding | `test_ticket_pricing_rounding` | PB1 |
+| FT3 | Order `subtotal/discount/fees/tax/total_cents`, sums over tickets | `test_order_totals` | PB1 |
+| FT4 | Free only when total 0; price 0 + fee is pending | `test_free_only_total_zero` | PB1 |
+| FT5 | Later price/fee/tax changes don't touch existing orders | `test_pricing_snapshot` | PB1 |
+| FT6 | Refund returns price_paid + tax; `refunded_cents`; refund amount is their sum | `test_refund_excludes_fee` | PB1 |
+| FT7 | Event cancel returns price_paid + fee + tax | `test_cancel_refunds_fee` | PB1 |
+| FT8 | Ledger payment = total; summary `fees_cents`/`tax_cents`; gross/refunded invariant | `test_ledger_fees_tax` | PB1 |
+| FT9 | Waitlist promotion priced with fee and tax; free only at total 0 | `test_promotion_pricing` | PB1 |
+| PC1 | Promo CRUD: 201/200 shapes, code upper-cased, owner+staff, visibility 404/403 | `test_promo_crud` | PB2 |
+| PC2 | Field validation; other event's ticket type 400; `promo_code_taken` (case-insensitive) | `test_promo_validation` | PB2 |
+| PC3 | PATCH only 3 fields (else 400); `max_redemptions_below_used` | `test_promo_patch` | PB2 |
+| PC4 | `invalid_promo_code` for unknown/inactive/window/ineligible, same message | `test_promo_invalid_same_message` | PB2 |
+| PC5 | Percent floor and amount min(); only eligible types; fees never discounted | `test_promo_discount_math` | PB2 |
+| PC6 | `promo_code_exhausted`; `promo_code_already_used` while pending or paid | `test_promo_limits` | PB2 |
+| PC7 | Expiry/cancel releases the redemption; refund doesn't | `test_promo_release` | PB2 |
+| PC8 | Idempotency: code in fingerprint; replay not counted | `test_promo_idempotency` | PB2 |
+| PC9 | Concurrent: never above max, never twice per user | `test_promo_redemption_race` | PB2 |
+| TR1 | Transfer 200: new holder, new code, count+1, keeps id/order/seat/prices | `test_transfer_basic` | PB3 |
+| TR2 | Holder-only GET and POST (buyer after transfer 404) | `test_transfer_holder_only` | PB3 |
+| TR3 | `ticket_void`, `ticket_checked_in`, `transfer_closed`, to_email 400s | `test_transfer_errors` | PB3 |
+| TR4 | 4th transfer `transfer_limit_reached` | `test_transfer_limit` | PB3 |
+| TR5 | Old code check-in 404; `/me/tickets` moves | `test_transfer_old_code_dead` | PB3 |
+| TR6 | Buyer's `GET /orders/{id}` **and `GET /me/orders`** omit code for tickets held by others (holder_email shown); org sees it | `test_transfer_code_hidden`, `test_me_orders_code_hidden` | PB3 |
+| TR7 | Race: transfer vs check-in, vs refund, vs transfer, exactly one winner | `test_transfer_races` | PB3 |
+| TR8 | Refunded transferred ticket becomes void for the new holder | `test_transfer_then_refund` | PB3 |
+| ST1 | Seated type create (`seats` xor `quantity`), label rules, `seated`, `remaining` | `test_seated_type_create` | PB4 |
+| ST2 | PATCH seats/quantity on seated 400 | `test_seated_patch_400` | PB4 |
+| ST3 | Seat map: public, published only, `{label,status}` in creation order, paginated | `test_seat_map` | PB4 |
+| ST4 | Order line seat validation 400s; `max_per_order` counts seats | `test_seat_line_validation` | PB4 |
+| ST5 | `seat_unavailable`, nothing held | `test_seat_unavailable_atomic` | PB4 |
+| ST6 | Seat order ignored for idempotency | `test_seat_idempotency_order` | PB4 |
+| ST7 | Tickets carry `seat` (null when unseated); transfer keeps it | `test_ticket_seat_field` | PB4 |
+| ST8 | Freed seat (refund/expiry/cancel) is available or goes to the waitlist | `test_seat_release_waitlist` | PB4 |
+| ST9 | Concurrent overlapping orders: no seat twice, no 500, no timeout | `test_seat_overlap_race` | PB4 |
 
 R5 (priority), R6 (cross-tenant) and R9 (pagination) also cover the 7 team routes from PA and the 6 P3 routes (refund, ledger, cancel, check-in, waitlist join/leave/me).
+
+R5, R6 and R9 also cover the Addendum B routes: the 3 promo code routes (PB2), `GET /tickets/{id}` and `POST /tickets/{id}/transfer` (PB3), and the public seat map (PB4).
 
 ## 9. Mandatory, optional, and addenda seams
 
@@ -544,3 +581,14 @@ Full plan: `docs/plans/PA.md`. The single visibility helper is `app/core/visibil
 - Check-in, attendees, CSV, covers: `load_event` then `access.require("checkin" | "attendees" | "covers.upload")`. Cancel: `load_event` then `access.require("events.cancel")`.
 - Every `emit(...)` passes `event_id=`.
 - Lock order: idempotency key > org (team tree, team membership and team-reference writes) > event > orders > tickets > ticket types > waitlist > inserts.
+
+## 12. Addendum B contract (promo codes, transfers, seats, fees), phase PB
+
+Full plan: `docs/plans/PB.md`. Built in 4 slices (PB1 fees and tax, PB2 promo codes, PB3 transfers, PB4 seats), each with its own migration (004-007), tests, gate and commit. Migration 010 stays reserved for P4.
+
+- Prices are fixed when the order is created, per unit on `order_items` (`unit_price_cents`, `unit_discount_cents`, `unit_fee_cents`, `unit_tax_cents`), and copied onto each ticket at issue (`price_cents` = price paid, `fee_cents`, `tax_cents`). Tax per ticket is `(price_paid + fee) * bps / 10000`, halves up. An order is free only when `total_cents` is 0.
+- Refund pays back `price_paid + tax` per ticket; event cancellation `price_paid + fee + tax`; both via `tickets.refunded_cents`. `refunds.fee_cents`/`tax_cents` record the parts paid back, so the ledger summary's `fees_cents`/`tax_cents` are `paid orders' fees/tax - refunded fees/tax`, under the same lead scope as `summary`.
+- Lock order: idempotency key > org > event > orders (id asc) > tickets (id asc) > ticket types (id asc) > seats (only under their ticket type lock) > promo codes (id asc) > waitlist > inserts. Transfer: event FOR SHARE > ticket FOR NO KEY UPDATE.
+- Single writers: counters and seat states only in `app/inventory/service.py`; promo `redemptions` and `promo_redemptions` only in `app/promos/service.py`.
+- Promo routes use `visibility.load_access` + `load_event`, then the promo scoped by event (404), then `access.require` (403). Ticket routes are holder-only (anyone else 404). The seat map is public (published events only).
+- DB backstops: `redemptions <= max_redemptions` CHECK; partial unique `(promo_code_id, user_id) WHERE active`; partial unique `tickets(seat_id) WHERE status <> 'void'`; seat `state = 'available'` iff no order.

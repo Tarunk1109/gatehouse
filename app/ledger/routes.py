@@ -24,18 +24,26 @@ def get_ledger(ctx):
         " ORDER BY l.seq LIMIT :lim",
         org=org["id"], after=page.after, lim=page.fetch, **access.params(),
     )
+    # One payment entry per paid order and one refund entry per refund, so fees and tax
+    # charged come from the paid orders and the parts paid back from the refunds.
     totals = one(
         ctx.db,
         "SELECT coalesce(sum(l.amount_cents) FILTER (WHERE l.type = 'payment'), 0) AS gross,"
-        " coalesce(sum(l.amount_cents) FILTER (WHERE l.type = 'refund'), 0) AS refunded"
+        " coalesce(sum(l.amount_cents) FILTER (WHERE l.type = 'refund'), 0) AS refunded,"
+        " coalesce(sum(o.fees_cents) FILTER (WHERE l.type = 'payment'), 0)"
+        "   - coalesce(sum(r.fee_cents) FILTER (WHERE l.type = 'refund'), 0) AS fees,"
+        " coalesce(sum(o.tax_cents) FILTER (WHERE l.type = 'payment'), 0)"
+        "   - coalesce(sum(r.tax_cents) FILTER (WHERE l.type = 'refund'), 0) AS tax"
         " FROM ledger_entries l JOIN orders o ON o.id = l.order_id"
         " JOIN events e ON e.id = o.event_id"
+        " LEFT JOIN refunds r ON r.id = l.refund_id"
         " WHERE l.org_id = :org"
         " AND event_led(e.team_id, :lead_all, CAST(:lead_teams AS uuid[]))",
         org=org["id"], **access.params(),
     )
     body = page.result(rows, serializers.ledger_entry)
-    body["summary"] = serializers.ledger_summary(totals["gross"], totals["refunded"])
+    body["summary"] = serializers.ledger_summary(totals["gross"], totals["refunded"],
+                                                 totals["fees"], totals["tax"])
     return ok(body)
 
 

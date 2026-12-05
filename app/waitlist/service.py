@@ -10,8 +10,8 @@ from app import serializers
 from app.core.db import execute, one, scalar
 from app.core.errors import conflict, not_found
 from app.inventory import service as inventory
+from app.orders import pricing
 from app.orders import service as orders
-from app.settings import settings
 from app.webhooks.outbox import emit
 
 
@@ -90,11 +90,14 @@ def has_waiting(db: Connection, tt_id) -> bool:
                        tt=tt_id))
 
 
-def promotion_open(db: Connection, event_id) -> bool:
-    """Published and not started. The caller already holds the event lock."""
-    return bool(scalar(
-        db, "SELECT status = 'published' AND starts_at > now() FROM events WHERE id = :e", e=event_id
-    ))
+def promotion_tax_rate(db: Connection, event_id) -> int | None:
+    """The event's tax rate if promotion is open (published and not started), else None.
+    The caller already holds the event lock."""
+    return scalar(
+        db,
+        "SELECT tax_rate_bps FROM events WHERE id = :e AND status = 'published' AND starts_at > now()",
+        e=event_id,
+    )
 
 
 def pop_first(db: Connection, tt_id):
@@ -108,30 +111,13 @@ def pop_first(db: Connection, tt_id):
     )
 
 
-def create_promoted_order(db: Connection, tt: dict, user_id, free: bool) -> None:
-    """A 1-ticket order for a promoted user. inventory.promote already moved the counter."""
-    if free:
-        row = one(
-            db,
-            "INSERT INTO orders (user_id, event_id, org_id, total_cents, status, paid_at, source)"
-            " VALUES (:u, :e, :org, 0, 'paid', now(), 'waitlist') RETURNING id",
-            u=user_id, e=tt["event_id"], org=tt["org_id"],
-        )
-    else:
-        row = one(
-            db,
-            "INSERT INTO orders (user_id, event_id, org_id, total_cents, status, expires_at, source)"
-            " VALUES (:u, :e, :org, :t, 'pending',"
-            " now() + make_interval(secs => CAST(:hold AS double precision)), 'waitlist') RETURNING id",
-            u=user_id, e=tt["event_id"], org=tt["org_id"], t=tt["price_cents"],
-            hold=settings.order_hold_seconds,
-        )
-    execute(
-        db,
-        "INSERT INTO order_items (order_id, ticket_type_id, quantity, unit_price_cents)"
-        " VALUES (:o, :tt, 1, :p)",
-        o=row["id"], tt=tt["id"], p=tt["price_cents"],
-    )
+def create_promoted_order(db: Connection, tt: dict, user_id, unit: dict, free: bool) -> None:
+    """A 1-ticket order for a promoted user, priced by inventory.promote (no promo code).
+    inventory.promote already moved the counter."""
+    sums = pricing.totals({str(tt["id"]): unit}, {str(tt["id"]): 1})
+    row = orders.insert_order(db, user_id, tt["event_id"], tt["org_id"], sums, free,
+                              source="waitlist")
+    orders.insert_item(db, row["id"], tt["id"], 1, unit)
     order = orders.load_order(db, row["id"])
     items = orders.load_items(db, [order["id"]])[str(order["id"])]
     data = {"order": serializers.order(order, items)}
