@@ -876,3 +876,292 @@ class TeamOrg:
 
     def uid(self, name: str) -> str:
         return getattr(self, name)[0]["id"]
+
+
+# --------------------------------------------------------------------------
+# P3: refunds, ledger, waitlist, event cancellation, check-in helpers
+# --------------------------------------------------------------------------
+
+REFUND_KEYS = {"id", "order_id", "amount_cents", "ticket_ids", "created_at"}           # DECISIONS 74
+LEDGER_ENTRY_KEYS = {"id", "order_id", "event_id", "refund_id", "type", "amount_cents",
+                     "created_at"}                                                     # DECISIONS 76
+LEDGER_PAGE_KEYS = {"items", "next_cursor", "summary"}
+SUMMARY_KEYS = {"gross_cents", "refunded_cents", "net_cents"}
+
+
+def poll_until(fn, timeout: float = 10.0, interval: float = 0.2):
+    """Call fn() -> (ok, value) until ok; return value. Raises with the last value on timeout."""
+    deadline = time.monotonic() + timeout
+    last = None
+    while True:
+        ok, last = fn()
+        if ok:
+            return last
+        if time.monotonic() >= deadline:
+            raise AssertionError(f"condition not reached within {timeout}s; last={last!r}")
+        time.sleep(interval)
+
+
+def psql_status(sql: str) -> tuple[int, str, str]:
+    """Run SQL in the db container; return (returncode, stdout, stderr) without asserting."""
+    r = subprocess.run(
+        ["docker", "compose", "exec", "-T", "db", "psql", "-U", "gatehouse", "-d", "gatehouse",
+         "-v", "ON_ERROR_STOP=1", "-At", "-c", sql],
+        cwd=REPO_ROOT, capture_output=True, text=True, timeout=60,
+    )
+    return r.returncode, r.stdout, r.stderr
+
+
+def waitlist_count(tt_id: str) -> int:
+    """Rows in waitlist_entries for one ticket type, from the DB."""
+    return int(psql(f"SELECT count(*) FROM waitlist_entries WHERE ticket_type_id = {_uuid_lit(tt_id)}").strip())
+
+
+def list_me_orders(client: httpx.Client, token: str) -> list[dict]:
+    """Every order from GET /api/me/orders (all pages), oldest first."""
+    return [o for p in walk_pages(client, "/api/me/orders", headers=auth(token), limit=100) for o in p["items"]]
+
+
+def list_me_tickets(client: httpx.Client, token: str) -> list[dict]:
+    """Every ticket from GET /api/me/tickets (all pages), oldest first."""
+    return [t for p in walk_pages(client, "/api/me/tickets", headers=auth(token), limit=100) for t in p["items"]]
+
+
+# ---- refunds --------------------------------------------------------------
+
+def refunds_url(org_id: str, order_id: str) -> str:
+    return f"/api/orgs/{org_id}/orders/{order_id}/refunds"
+
+
+def post_refund(client: httpx.Client, token: str | None, org_id: str, order_id: str,
+                ticket_ids=None, key: str | None = "auto", body=None) -> httpx.Response:
+    """POST .../refunds. key="auto" sends a fresh Idempotency-Key, None sends none.
+
+    ticket_ids may hold ticket objects or id strings; body overrides the JSON body.
+    """
+    headers = auth(token) if token else {}
+    if key == "auto":
+        key = idem_key("r")
+    if key is not None:
+        headers["Idempotency-Key"] = key
+    if body is None:
+        ids = [t["id"] if isinstance(t, dict) else t for t in (ticket_ids or [])]
+        body = {"ticket_ids": ids}
+    return client.post(refunds_url(org_id, order_id), json=body, headers=headers)
+
+
+def refund_tickets(client: httpx.Client, token: str, org_id: str, order_id: str, ticket_ids,
+                   key: str | None = "auto") -> dict:
+    """Refund and return the 201 body {refund, order}."""
+    r = post_refund(client, token, org_id, order_id, ticket_ids, key=key)
+    assert r.status_code == 201, f"refund failed: {r.status_code} {r.text}"
+    return r.json()
+
+
+def assert_refund_shape(refund, order_id: str | None = None, amount: int | None = None,
+                        ticket_ids: list | None = None) -> None:
+    assert isinstance(refund, dict) and set(refund.keys()) == REFUND_KEYS, (
+        f"refund keys must be {REFUND_KEYS}: {refund!r}"
+    )
+    assert isinstance(refund["id"], str) and UUID4_RE.match(refund["id"]), refund
+    assert_int(refund["amount_cents"], "amount_cents")
+    assert refund["amount_cents"] >= 0, refund
+    assert isinstance(refund["ticket_ids"], list) and refund["ticket_ids"], refund
+    assert all(isinstance(x, str) for x in refund["ticket_ids"]), refund
+    assert len(set(refund["ticket_ids"])) == len(refund["ticket_ids"]), refund
+    assert_ts(refund["created_at"])
+    if order_id is not None:
+        assert refund["order_id"] == order_id, refund
+    if amount is not None:
+        assert refund["amount_cents"] == amount, refund
+    if ticket_ids is not None:
+        want = [t["id"] if isinstance(t, dict) else t for t in ticket_ids]
+        assert refund["ticket_ids"] == want, (refund, want)
+
+
+# ---- ledger ---------------------------------------------------------------
+
+def ledger_url(org_id: str) -> str:
+    return f"/api/orgs/{org_id}/ledger"
+
+
+def get_ledger(client: httpx.Client, token: str | None, org_id: str, **params) -> httpx.Response:
+    headers = auth(token) if token else {}
+    return client.get(ledger_url(org_id), params=params, headers=headers)
+
+
+def assert_ledger_entry_shape(entry) -> None:
+    assert isinstance(entry, dict) and set(entry.keys()) == LEDGER_ENTRY_KEYS, (
+        f"ledger entry keys must be {LEDGER_ENTRY_KEYS}: {entry!r}"
+    )
+    assert isinstance(entry["id"], str) and UUID4_RE.match(entry["id"]), entry
+    assert isinstance(entry["order_id"], str) and entry["order_id"], entry
+    assert isinstance(entry["event_id"], str) and entry["event_id"], entry
+    assert entry["type"] in ("payment", "refund"), entry
+    assert_int(entry["amount_cents"], "amount_cents")
+    assert entry["amount_cents"] >= 0, entry
+    if entry["type"] == "payment":
+        assert entry["refund_id"] is None, entry
+    else:
+        assert isinstance(entry["refund_id"], str) and UUID4_RE.match(entry["refund_id"]), entry
+    assert_ts(entry["created_at"])
+
+
+def assert_summary_shape(summary) -> None:
+    assert isinstance(summary, dict) and set(summary.keys()) == SUMMARY_KEYS, (
+        f"summary keys must be {SUMMARY_KEYS}: {summary!r}"
+    )
+    for k in SUMMARY_KEYS:
+        assert_int(summary[k], k)
+    assert summary["net_cents"] == summary["gross_cents"] - summary["refunded_cents"], summary
+
+
+def assert_ledger_page(resp: httpx.Response) -> dict:
+    """Assert a 200 ledger body {items, next_cursor, summary} and every entry's shape."""
+    assert resp.status_code == 200, f"expected 200 ledger, got {resp.status_code}: {resp.text[:500]}"
+    assert_json(resp)
+    body = resp.json()
+    assert isinstance(body, dict) and set(body.keys()) == LEDGER_PAGE_KEYS, f"bad ledger shape: {resp.text[:500]}"
+    assert isinstance(body["items"], list), body
+    nc = body["next_cursor"]
+    assert nc is None or (isinstance(nc, str) and nc), f"bad next_cursor: {nc!r}"
+    for e in body["items"]:
+        assert_ledger_entry_shape(e)
+    assert_summary_shape(body["summary"])
+    return body
+
+
+def walk_ledger(client: httpx.Client, token: str, org_id: str, limit: int | None = 100,
+                max_pages: int = 1000) -> list[dict]:
+    """Follow the ledger's next_cursor until null; return every page body."""
+    pages, cursor = [], None
+    for _ in range(max_pages):
+        q = {}
+        if limit is not None:
+            q["limit"] = limit
+        if cursor is not None:
+            q["cursor"] = cursor
+        body = assert_ledger_page(get_ledger(client, token, org_id, **q))
+        pages.append(body)
+        cursor = body["next_cursor"]
+        if cursor is None:
+            return pages
+    raise AssertionError("ledger pagination did not terminate")
+
+
+def ledger_all(client: httpx.Client, token: str, org_id: str, limit: int | None = 100) -> tuple[list[dict], dict]:
+    """(every entry oldest first, summary). Asserts the summary is the same on every page."""
+    pages = walk_ledger(client, token, org_id, limit=limit)
+    summaries = [p["summary"] for p in pages]
+    assert all(s == summaries[0] for s in summaries), f"summary changed between pages: {summaries}"
+    return [e for p in pages for e in p["items"]], summaries[0]
+
+
+def summary_of(entries: list[dict]) -> dict:
+    """The summary a list of ledger entries should produce."""
+    gross = sum(e["amount_cents"] for e in entries if e["type"] == "payment")
+    refunded = sum(e["amount_cents"] for e in entries if e["type"] == "refund")
+    return {"gross_cents": gross, "refunded_cents": refunded, "net_cents": gross - refunded}
+
+
+# ---- event cancellation and check-in ---------------------------------------
+
+def cancel_event(client: httpx.Client, token: str | None, org_id: str, event_id: str) -> httpx.Response:
+    headers = auth(token) if token else {}
+    return client.post(f"/api/orgs/{org_id}/events/{event_id}/cancel", headers=headers)
+
+
+def check_in(client: httpx.Client, token: str | None, org_id: str, event_id: str,
+             code: str | None = None, body=None) -> httpx.Response:
+    """POST .../check-in with {"code": code}, or the given body."""
+    headers = auth(token) if token else {}
+    payload = {"code": code} if body is None else body
+    return client.post(f"/api/orgs/{org_id}/events/{event_id}/check-in", json=payload, headers=headers)
+
+
+# ---- waitlist ---------------------------------------------------------------
+
+def waitlist_url(event_id: str, tt_id: str, suffix: str = "") -> str:
+    return f"/api/events/{event_id}/ticket-types/{tt_id}/waitlist{suffix}"
+
+
+def join_waitlist(client: httpx.Client, token: str | None, event_id: str, tt_id: str) -> httpx.Response:
+    headers = auth(token) if token else {}
+    return client.post(waitlist_url(event_id, tt_id), headers=headers)
+
+
+def leave_waitlist(client: httpx.Client, token: str | None, event_id: str, tt_id: str) -> httpx.Response:
+    headers = auth(token) if token else {}
+    return client.delete(waitlist_url(event_id, tt_id), headers=headers)
+
+
+def waitlist_me(client: httpx.Client, token: str | None, event_id: str, tt_id: str) -> httpx.Response:
+    headers = auth(token) if token else {}
+    return client.get(waitlist_url(event_id, tt_id, "/me"), headers=headers)
+
+
+def assert_position(resp: httpx.Response, status: int = 200) -> int:
+    """Assert a {position} body (exactly one integer key, >= 1) and return the position."""
+    assert resp.status_code == status, f"expected {status} position, got {resp.status_code}: {resp.text[:500]}"
+    assert_json(resp)
+    body = resp.json()
+    assert isinstance(body, dict) and set(body.keys()) == {"position"}, f"bad position body: {resp.text[:300]}"
+    assert_int(body["position"], "position")
+    assert body["position"] >= 1, body
+    return body["position"]
+
+
+def waitlist_position(client: httpx.Client, token: str, event_id: str, tt_id: str) -> int | None:
+    """The caller's position, or None when /me is 404 not_found."""
+    r = waitlist_me(client, token, event_id, tt_id)
+    if r.status_code == 404:
+        assert_error(r, 404, "not_found")
+        return None
+    return assert_position(r)
+
+
+def join(client: httpx.Client, token: str, event_id: str, tt_id: str) -> int:
+    """Join a waitlist (asserts 201) and return the position."""
+    return assert_position(join_waitlist(client, token, event_id, tt_id), 201)
+
+
+# ---- concurrency --------------------------------------------------------------
+
+def _raise_nofile(want: int = 4096) -> None:
+    try:
+        import resource
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        if soft != resource.RLIM_INFINITY and soft < want:
+            target = want if hard == resource.RLIM_INFINITY else min(want, hard)
+            resource.setrlimit(resource.RLIMIT_NOFILE, (target, hard))
+    except Exception:
+        pass
+
+
+def fire_parallel(calls) -> list:
+    """Run each fn(client) on its own warmed client, all released together by a barrier.
+
+    Returns a list (same order) of httpx.Response or the raised exception.
+    """
+    _raise_nofile()
+    clients = [new_client(timeout=90.0) for _ in calls]
+    try:
+        map_threads(lambda c: c.get("/api/health"), clients, workers=32)
+
+        def run(c, fn):
+            try:
+                return fn(c)
+            except Exception as exc:  # reported by assert_no_5xx
+                return exc
+
+        return run_parallel(run, list(zip(clients, calls)))
+    finally:
+        for c in clients:
+            c.close()
+
+
+def assert_no_5xx(results, label: str) -> None:
+    errors = [r for r in results if not isinstance(r, httpx.Response)]
+    assert not errors, f"{label}: {len(errors)} requests raised, e.g. {errors[0]!r}"
+    bad = [r for r in results if r.status_code >= 500]
+    assert not bad, f"{label}: {len(bad)} 5xx responses, e.g. {bad[0].status_code} {bad[0].text[:300]}"

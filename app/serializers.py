@@ -138,3 +138,42 @@ def team_member(row: dict) -> dict:
 def team_membership(team_id, row: dict) -> dict:
     """Response to adding a team member."""
     return {"team_id": str(team_id), "user": user(row), "role": row["role"]}
+
+
+def ticket_webhook(row: dict) -> dict:
+    """Ticket for webhook payloads: never includes `code`."""
+    return {k: v for k, v in ticket(row).items() if k != "code"}
+
+
+def refund(row: dict) -> dict:
+    return {
+        "id": str(row["id"]),
+        "order_id": str(row["order_id"]),
+        "amount_cents": int(row["amount_cents"]),
+        "ticket_ids": [str(t) for t in row["ticket_ids"]],
+        "created_at": fmt(row["created_at"]),
+    }
+
+
+def ledger_entry(row: dict) -> dict:
+    return {
+        "id": str(row["id"]),
+        "order_id": str(row["order_id"]),
+        "event_id": str(row["event_id"]),
+        "refund_id": str(row["refund_id"]) if row["refund_id"] is not None else None,
+        "type": row["type"],
+        "amount_cents": int(row["amount_cents"]),
+        "created_at": fmt(row["created_at"]),
+    }
+
+
+def ledger_summary(gross_cents: int, refunded_cents: int) -> dict:
+    return {
+        "gross_cents": int(gross_cents),
+        "refunded_cents": int(refunded_cents),
+        "net_cents": int(gross_cents) - int(refunded_cents),
+    }
+
+
+def waitlist_position(position: int) -> dict:
+    return {"position": int(position)}

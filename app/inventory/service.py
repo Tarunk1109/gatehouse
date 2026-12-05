@@ -68,19 +68,50 @@ def release(db: Connection, tts: dict, lines: dict, sold: bool) -> None:
 
 
 def promote(db: Connection, tts: dict) -> None:
-    """Hand freed units to the waitlist, first in line first. Implemented in P3.
+    """Hand freed units to the waitlist, first in line first, one unit per person.
 
     Runs under the same ticket type locks as the release that freed the units,
-    so `remaining` is never visibly above 0 while anyone is waiting.
+    so `remaining` is never visibly above 0 while anyone is waiting. Nobody is
+    promoted once the event has started or if it is not published.
     """
-    return None
+    from app.waitlist import service as waitlist  # lazy: waitlist -> orders -> inventory
+
+    for tt_id in sorted(tts):
+        tt = tts[tt_id]
+        if remaining(tt) <= 0 or not waitlist.has_waiting(db, tt["id"]):
+            continue
+        if not waitlist.promotion_open(db, tt["event_id"]):
+            continue
+        while remaining(tt) > 0:
+            user_id = waitlist.pop_first(db, tt["id"])
+            if user_id is None:
+                break
+            free = tt["price_cents"] == 0
+            _add(db, tt, held=0 if free else 1, sold=1 if free else 0)
+            waitlist.create_promoted_order(db, tt, user_id, free)
+
+
+def clear(db: Connection, tts: dict) -> None:
+    """Event cancellation: every ticket is void and every pending order cancelled."""
+    if not tts:
+        return
+    execute(
+        db,
+        "UPDATE ticket_types SET sold_count = 0, held_count = 0 WHERE id = ANY(CAST(:ids AS uuid[]))",
+        ids=sorted(tts),
+    )
+    for tt in tts.values():
+        tt["sold_count"] = 0
+        tt["held_count"] = 0
 
 
 def set_quantity(db: Connection, tt: dict, quantity: int) -> None:
     """Change capacity on a locked ticket type row. 409 if below sold + held."""
     if quantity < tt["sold_count"] + tt["held_count"]:
         raise conflict("quantity_below_sold")
+    raised = quantity > tt["quantity"]
     if quantity != tt["quantity"]:
         execute(db, "UPDATE ticket_types SET quantity = :q WHERE id = :id", q=quantity, id=tt["id"])
         tt["quantity"] = quantity
-    # P3: raising quantity releases units to the waitlist via promote().
+    if raised:
+        promote(db, {str(tt["id"]): tt})  # new units go to the waitlist first

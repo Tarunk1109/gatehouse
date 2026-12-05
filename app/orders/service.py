@@ -123,19 +123,40 @@ def _end_pending(db: Connection, order: dict, status: str) -> dict:
     return load_order(db, order["id"])
 
 
-# ---------------------------------------------------------------- T1 create
+# ---------------------------------------------------------------- T1 create (and shared idempotency helpers)
 
 def _fingerprint(event_id: str, lines: dict[str, int]) -> str:
     merged = ",".join(f"{tt}:{qty}" for tt, qty in sorted(lines.items()))
     return sha256_hex(f"order|{event_id}|{merged}")
 
 
-def _load_key(db: Connection, user_id, key: str) -> dict | None:
+def load_key(db: Connection, user_id, key: str) -> dict | None:
+    """A committed idempotency key row (keys are per user, shared by every route)."""
     return one(
         db,
         "SELECT fingerprint, response_status, response_body FROM idempotency_keys"
         " WHERE user_id = :u AND key = :k",
         u=user_id, k=key,
+    )
+
+
+def claim_key(db: Connection, user_id, key: str, fingerprint: str) -> bool:
+    """Insert the key row. A concurrent twin makes this wait, then return False."""
+    return one(
+        db,
+        "INSERT INTO idempotency_keys (user_id, key, fingerprint) VALUES (:u, :k, :f)"
+        " ON CONFLICT DO NOTHING RETURNING key",
+        u=user_id, k=key, f=fingerprint,
+    ) is not None
+
+
+def store_response(db: Connection, user_id, key: str, status: int, body: dict) -> None:
+    """Snapshot for replays; it commits with the action or not at all."""
+    execute(
+        db,
+        "UPDATE idempotency_keys SET response_status = :s, response_body = CAST(:b AS jsonb)"
+        " WHERE user_id = :u AND key = :k",
+        s=status, b=json.dumps(body, separators=(",", ":")), u=user_id, k=key,
     )
 
 
@@ -152,7 +173,7 @@ def create_order(db: Connection, user: dict, event_id: str, key: str,
     """PLAN §4.2 T1 steps 3-12. Returns (status, body); a replay returns the stored pair."""
     # 3-4. Fingerprint, then look for a committed twin.
     fp = _fingerprint(event_id, lines)
-    stored = _load_key(db, user["id"], key)
+    stored = load_key(db, user["id"], key)
     key_conflict = False
     if stored is not None:
         if stored["fingerprint"] == fp:
@@ -177,14 +198,8 @@ def create_order(db: Connection, user: dict, event_id: str, key: str,
         raise conflict("idempotency_conflict")
 
     # 7. Claim the key. A concurrent twin makes this wait, then return no row.
-    claimed = one(
-        db,
-        "INSERT INTO idempotency_keys (user_id, key, fingerprint) VALUES (:u, :k, :f)"
-        " ON CONFLICT DO NOTHING RETURNING key",
-        u=user["id"], k=key, f=fp,
-    )
-    if claimed is None:
-        stored = _load_key(db, user["id"], key)
+    if not claim_key(db, user["id"], key, fp):
+        stored = load_key(db, user["id"], key)
         if stored is not None and stored["fingerprint"] == fp:
             return stored["response_status"], stored["response_body"]
         raise conflict("idempotency_conflict")
@@ -244,12 +259,7 @@ def create_order(db: Connection, user: dict, event_id: str, key: str,
     body = serializers.order_detail(order, items, load_tickets(db, order["id"]))
 
     # 12. Snapshot for replays; it commits with the order or not at all.
-    execute(
-        db,
-        "UPDATE idempotency_keys SET response_status = 201, response_body = CAST(:b AS jsonb)"
-        " WHERE user_id = :u AND key = :k",
-        b=json.dumps(body, separators=(",", ":")), u=user["id"], k=key,
-    )
+    store_response(db, user["id"], key, 201, body)
     return 201, body
 
 

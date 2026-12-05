@@ -1,7 +1,7 @@
-"""Events and ticket types.
+"""Events, ticket types and event cancellation.
 
 Lock order (CLAUDE.md rule 5): org (FOR SHARE, only when setting team_id), event,
-then ticket types. Event PATCH and publish
+then orders (id asc), tickets, ticket types. Event PATCH, publish and cancel
 take the event exclusively (FOR NO KEY UPDATE); ticket type writes take it
 FOR SHARE so they serialize against cancel and publish but not each other.
 """
@@ -9,11 +9,16 @@ from datetime import datetime
 
 from sqlalchemy.engine import Connection
 
+from app import serializers
 from app.core.db import all_rows, execute, one, scalar
 from app.core.errors import conflict, forbidden, not_found, validation
 from app.core.timeutil import local_to_utc, parse_local, parse_utc, zone
 from app.inventory import service as inventory
+from app.orders import service as orders
+from app.refunds import service as refunds
 from app.teams import service as teams
+from app.waitlist import service as waitlist
+from app.webhooks.outbox import emit
 
 EVENT_FIELDS = ("title", "description", "timezone", "starts_at_local", "ends_at_local")
 _TIME_FIELDS = frozenset({"timezone", "starts_at_local", "ends_at_local"})
@@ -192,6 +197,59 @@ def publish_event(db: Connection, org_id, event_id) -> dict:
     return reload_event(db, org_id, event_id)
 
 
+# ---------------------------------------------------------------- cancel (T6)
+
+def cancel_event(db: Connection, org_id, event_id) -> dict:
+    """PLAN §4.2 T6, set-based, in one transaction under the exclusive event lock."""
+    _lock_event(db, event_id, exclusive=True)  # 409 event_cancelled
+    all_rows(
+        db,
+        "SELECT id FROM orders WHERE event_id = :e"
+        " AND status IN ('pending', 'paid', 'partially_refunded') ORDER BY id FOR NO KEY UPDATE",
+        e=event_id,
+    )
+    execute(db, "UPDATE events SET status = 'cancelled' WHERE id = :e", e=event_id)
+    execute(db, "UPDATE orders SET status = 'cancelled' WHERE event_id = :e AND status = 'pending'",
+            e=event_id)
+    voided = all_rows(
+        db,
+        "UPDATE tickets SET status = 'void', refunded_cents = price_cents"
+        " WHERE event_id = :e AND status <> 'void' RETURNING id, order_id, refunded_cents",
+        e=event_id,
+    )
+    tt_ids = [r["id"] for r in all_rows(db, "SELECT id FROM ticket_types WHERE event_id = :e",
+                                        e=event_id)]
+    tts = inventory.lock_ticket_types(db, tt_ids)
+    waitlist.clear_event(db, tt_ids)  # nobody is promoted from a cancelled event
+
+    per_order: dict[str, list] = {}
+    for t in voided:
+        if t["order_id"] is not None:  # complimentary tickets are voided silently
+            per_order.setdefault(str(t["order_id"]), []).append(t)
+    refund_rows = []
+    for order_id in sorted(per_order):
+        tickets = per_order[order_id]
+        if sum(t["refunded_cents"] for t in tickets) > 0:  # free orders: no refund, no entry
+            order = {"id": order_id, "org_id": org_id}
+            refund_rows.append(refunds.record_refund(db, order, [t["id"] for t in tickets],
+                                                     "event_cancelled"))
+    execute(db, "UPDATE orders SET status = 'refunded'"
+                " WHERE event_id = :e AND status IN ('paid', 'partially_refunded')", e=event_id)
+    inventory.clear(db, tts)
+
+    order_ids = [r["order_id"] for r in refund_rows]
+    items = orders.load_items(db, order_ids)
+    for r in refund_rows:
+        order = orders.load_order(db, r["order_id"])
+        emit(db, org_id, "order.refunded",
+             {"order": serializers.order(order, items[str(r["order_id"])]),
+              "refund": serializers.refund(r)},
+             event_id=event_id)
+    event = reload_event(db, org_id, event_id)
+    emit(db, org_id, "event.cancelled", {"event": serializers.event(event)}, event_id=event_id)
+    return event
+
+
 # ---------------------------------------------------------------- ticket types
 
 def create_ticket_type(db: Connection, event: dict, name: str, price_cents: int, quantity: int,
@@ -217,14 +275,16 @@ def update_ticket_type(db: Connection, event_id, tt_id, fields: dict, window: di
     sales_start = window.get("sales_start", tt["sales_start"])
     sales_end = window.get("sales_end", tt["sales_end"])
     check_window(sales_start, sales_end)  # re-checked against the locked row
-    if "quantity" in fields:
-        inventory.set_quantity(db, tt, fields["quantity"])
+    tt["price_cents"] = fields.get("price_cents", tt["price_cents"])
     execute(
         db,
         "UPDATE ticket_types SET name = :n, price_cents = :p, max_per_order = :m,"
         " sales_start = :ss, sales_end = :se WHERE id = :id",
-        n=fields.get("name", tt["name"]), p=fields.get("price_cents", tt["price_cents"]),
+        n=fields.get("name", tt["name"]), p=tt["price_cents"],
         m=fields.get("max_per_order", tt["max_per_order"]),
         ss=sales_start, se=sales_end, id=tt_id,
     )
+    if "quantity" in fields:
+        # After the price update, so a promotion triggered by a raise uses the new price.
+        inventory.set_quantity(db, tt, fields["quantity"])
     return load_ticket_type(db, event_id, tt_id)
