@@ -80,3 +80,19 @@ Historical P4-branch Addendum B status preserved during the master merge:
 - Final `scripts/reconcile.sql`: **zero rows**. App logs: 25 lines, no errors, 500s or secrets; generated DB/cursor credentials checked without displaying them. The callback-query-token regression confirms successful delivery without credential logging.
 - Codex review caught HTTPX INFO request logs containing full callback URLs, which could expose query credentials. Suppressed HTTPX informational logging and added `test_webhook_query_token_absent_from_logs`; app fixed, no test weakened.
 - Committed and pushed `ef79ba6` as `merge: P4 + Addendum B merge items, gate green`. This gate entry was appended after push per CLAUDE.md. Pre-existing `docs/plans/pb4-draft/` files remain untouched and untracked.
+
+## Final review fixes gate — 2026-12-05 17:00 EST
+
+- Fixed 10 of the 11 open findings from the final review of `e0409bf` (all but the README/HARNESS one, which is owned by the docs agent). Each has a regression test that failed on the old code (8 new tests, verified against a rebuilt pre-fix container) and passes now. Decisions 86 (revised), 96 (updated), and 130 to 136.
+- Bugs caught by Codex review, one line each:
+  - Checkout used the unlocked `max_per_order` with the locked (newer) price; it now re-checks the limit on the locked row (`test_checkout_rechecks_max_per_order_under_lock`).
+  - `reconcile.sql` overflowed `integer` on a valid 2.2-billion-cent order; quantities are now cast to bigint before multiplying.
+  - A 131,073-character CSV field rejected the whole import; the parser field limit is now the 1 MiB file cap.
+  - Unknown body `team_id` with an invalid time zone gave 400 instead of 404; field semantics now come after the team 404/403 (human-directed order: shape 400 > team 404 > team 403 > semantic 400).
+  - Promo `ticket_type_ids` capped at 100, amount capped at 100,000,000, `max_redemptions` capped at 1e9, order `promo_code` capped at 200 characters: all removed (bigint storage, migration 011).
+  - Year-999 timestamps lost their leading zero (`strftime`); now `isoformat`.
+  - `test_env_override` restored an empty `WEBHOOK_ALLOWED_HOSTS`, breaking later webhook tests; it now snapshots and restores every compose passthrough variable.
+- Tests changed because they contradicted the spec (logged in DECISIONS 86, 131): TA25 in `test_team_visibility_p3.py` (old body-before-team order) and the amount cap in `test_promo_codes.py`.
+- Clean gate: `docker compose down -v && docker compose up -d --build` with `WEBHOOK_ALLOWED_HOSTS=host.docker.internal`. Full suite: **293 passed, 4 Docker-only skipped in 340.11 s**. `GATEHOUSE_DOCKER_TESTS=1 -m docker`: **4 passed in 78.87 s**. Runtime, webhook log-privacy and webhook tests in one Docker-enabled run: **44 passed in 163.16 s**, allowlist still `host.docker.internal` afterwards.
+- `scripts/reconcile.sql` with ON_ERROR_STOP: **zero rows**, including the high-value order. App logs (54 lines; the Docker tests recreate the container, so the window covers the last start): no errors, 500s, cards, passwords, tokens or generated secrets.
+- Committed and pushed `8e146ae` as `review: fix final findings, gate green`.
