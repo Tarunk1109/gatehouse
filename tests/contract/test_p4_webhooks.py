@@ -16,7 +16,8 @@ from conftest import (auth, assert_error, assert_page, assert_ts, owner_with_org
                       sale_event, create_order, post_order, lines, idem_key,
                       new_member, create_team, staff_in_teams, remove_team_member,
                       create_event, create_ticket_type, pay_order, register_user,
-                      docker_compose, wait_for_health, run_parallel, new_client)
+                      docker_compose, wait_for_health, run_parallel, new_client,
+                      post_refund, refund_tickets, ledger_all)
 
 TYPES = ['order.paid', 'order.refunded', 'ticket.checked_in', 'waitlist.promoted', 'event.cancelled']
 
@@ -302,3 +303,49 @@ def test_webhook_input_validation(client, body):
     _, token, org = owner_with_org(client)
     r = client.post(hooks(org['id']), headers={**auth(token), 'Content-Type': 'application/json'}, content=json.dumps(body))
     assert_error(r, 400, 'validation_error')
+
+
+def test_refund_webhook_once_per_refund(client, receiver):
+    """F7: each committed refund has one matching webhook and ledger entry."""
+    base, records = receiver
+    _, owner, org = owner_with_org(client)
+    oid = org['id']
+    hook = add_hook(client, owner, oid, base + '/ok', ['order.refunded'])['webhook']
+    event, (tt,) = sale_event(client, owner, oid, [{'price_cents': 350, 'quantity': 3}])
+    pending = create_order(client, owner, event['id'], lines((tt, 3)))
+    order_id = pending['order']['id']
+    paid = pay_order(client, owner, order_id)
+    assert paid.status_code == 200, paid.text
+    tickets = paid.json()['tickets']
+
+    key = idem_key()
+    first = refund_tickets(client, owner, oid, order_id, [tickets[0]], key=key)
+    replay = refund_tickets(client, owner, oid, order_id, [tickets[0]], key=key)
+    assert replay == first
+    # A mixed valid/void request must neither refund its valid ticket nor emit.
+    assert_error(post_refund(client, owner, oid, order_id, tickets[:2]), 409, 'already_refunded')
+    second = refund_tickets(client, owner, oid, order_id, tickets[1:])
+    assert first['order']['status'] == 'partially_refunded'
+    assert second['order']['status'] == 'refunded'
+
+    wait_until(lambda: len(attempts(client, owner, oid, hook['id'])) == 2)
+    time.sleep(1)  # Give an erroneous replay/failure delivery time to arrive too.
+    assert len(records) == 2
+    payloads = [json.loads(record['body']) for record in records]
+    assert len({payload['id'] for payload in payloads}) == 2
+    assert all(payload['type'] == 'order.refunded' for payload in payloads)
+    by_refund = {payload['data']['refund']['id']: payload for payload in payloads}
+    for response in (first, second):
+        payload = by_refund[response['refund']['id']]
+        assert payload['data'] == response
+        assert_ts(payload['created_at'])
+    assert all(ticket['code'].encode() not in record['body']
+               for ticket in tickets for record in records)
+    assert [row['status_code'] for row in attempts(client, owner, oid, hook['id'])] == [204, 204]
+
+    entries, _ = ledger_all(client, owner, oid)
+    refunds = [entry for entry in entries if entry['order_id'] == order_id and entry['type'] == 'refund']
+    assert len(refunds) == 2
+    assert {entry['refund_id']: entry['amount_cents'] for entry in refunds} == {
+        first['refund']['id']: 350, second['refund']['id']: 700,
+    }

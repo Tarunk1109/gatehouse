@@ -494,8 +494,11 @@ Agent C implements these names. Phase is when the test must be green.
 | TA20 | A lead's ledger has only entries for events it leads and `summary` covers the same entries; non-lead staff 403 | `test_lead_ledger` | P3 |
 | TA21 | A lead creates, lists and deletes only its own webhooks (others 404); owners see all | `test_lead_webhooks_crud` | P4 |
 | TA22 | A lead's webhook receives only events for events it leads when they fire; nothing after its membership is removed | `test_lead_webhook_filtering` | P4 |
+| TA23 | The org order list is strictly filtered by visibility (a staff buyer in teams doesn't see their own order there); buyers still see their own orders via `/me/orders` and `GET /orders/{id}` | `test_org_orders_strict_buyer_me` | P3 |
+| TA24 | Event `team_id: ""` on create and PATCH is 404, the same as any malformed id | `test_event_team_id_empty_404` | P3 |
+| TA25 | Event create/PATCH: body validation 400 comes before the team permission 403 | `test_event_body_400_before_team_403` | P3 |
 
-R5 (priority), R6 (cross-tenant) and R9 (pagination) also cover the 7 team routes from PA.
+R5 (priority), R6 (cross-tenant) and R9 (pagination) also cover the 7 team routes from PA and the 6 P3 routes (refund, ledger, cancel, check-in, waitlist join/leave/me).
 
 ## 9. Mandatory, optional, and addenda seams
 
@@ -541,3 +544,5 @@ Full plan: `docs/plans/PA.md`. The single visibility helper is `app/core/visibil
 - Check-in, attendees, CSV, covers: `load_event` then `access.require("checkin" | "attendees" | "covers.upload")`. Cancel: `load_event` then `access.require("events.cancel")`.
 - Every `emit(...)` passes `event_id=`.
 - Lock order: idempotency key > org (team tree, team membership and team-reference writes) > event > orders > tickets > ticket types > waitlist > inserts.
+
+R5 (priority), R6 (cross-tenant) and R9 (pagination) also cover the 7 team routes from PA.

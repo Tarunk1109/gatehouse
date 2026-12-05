@@ -1,4 +1,6 @@
--- Ledger, inventory and team tree invariants (PLAN §4.7, Addendum A). Zero rows means healthy.
+-- Ledger, inventory, order, waitlist and team tree invariants (PLAN §4.7, Addendum A,
+-- DECISIONS P-8). Zero rows means healthy. Refunded totals use tickets.refunded_cents
+-- (the amount paid back per void ticket), never recomputed prices.
 -- Run: docker compose exec -T db psql -U gatehouse -d gatehouse < scripts/reconcile.sql
 -- Each row names the violated check and the offending resource.
 
@@ -13,7 +15,10 @@ tt_actual AS (
            (SELECT coalesce(sum(oi.quantity), 0) FROM order_items oi
               JOIN orders o ON o.id = oi.order_id
              WHERE oi.ticket_type_id = tt.id AND o.status = 'pending') AS pending_qty,
-           (SELECT count(*) FROM waitlist_entries w WHERE w.ticket_type_id = tt.id) AS waiting
+           (SELECT count(*) FROM waitlist_entries w WHERE w.ticket_type_id = tt.id) AS waiting,
+           (SELECT e.status = 'published' AND e.starts_at > now()
+              FROM events e WHERE e.id = tt.event_id) AS promotable,
+           (SELECT e.status FROM events e WHERE e.id = tt.event_id) AS event_status
       FROM ticket_types tt
 ),
 org_ledger AS (
@@ -24,8 +29,8 @@ org_ledger AS (
              WHERE l.org_id = o.id AND l.type = 'refund') AS refunded,
            (SELECT coalesce(sum(total_cents), 0) FROM orders x
              WHERE x.org_id = o.id AND x.paid_at IS NOT NULL) AS paid_total,
-           (SELECT coalesce(sum(price_cents), 0) FROM tickets t
-             WHERE t.org_id = o.id AND t.refund_id IS NOT NULL) AS refunded_tickets
+           (SELECT coalesce(sum(refunded_cents), 0) FROM tickets t
+             WHERE t.org_id = o.id AND t.status = 'void') AS refunded_tickets
       FROM organizations o
 )
 SELECT 'sold_count <> live tickets' AS check, id::text AS subject,
@@ -36,15 +41,20 @@ SELECT 'held_count <> pending quantity', id::text,
        format('held=%s pending=%s', held_count, pending_qty)
   FROM tt_actual WHERE held_count <> pending_qty
 UNION ALL
-SELECT 'waitlist non-empty while units remain', id::text,
+SELECT 'waitlist non-empty while units remain (published, not started)', id::text,
        format('remaining=%s waiting=%s', quantity - sold_count - held_count, waiting)
-  FROM tt_actual WHERE waiting > 0 AND quantity - sold_count - held_count > 0
+  FROM tt_actual WHERE waiting > 0 AND quantity - sold_count - held_count > 0 AND promotable
+UNION ALL
+SELECT 'cancelled event with counters, waitlist or live tickets', id::text,
+       format('sold=%s held=%s waiting=%s live=%s', sold_count, held_count, waiting, live_tickets)
+  FROM tt_actual
+ WHERE event_status = 'cancelled' AND (sold_count + held_count + waiting + live_tickets) > 0
 UNION ALL
 SELECT 'ledger gross <> paid order totals', org_id::text,
        format('gross=%s paid=%s', gross, paid_total)
   FROM org_ledger WHERE gross <> paid_total
 UNION ALL
-SELECT 'ledger refunded <> refunded ticket prices', org_id::text,
+SELECT 'ledger refunded <> sum of refunded_cents over void tickets', org_id::text,
        format('refunded=%s tickets=%s', refunded, refunded_tickets)
   FROM org_ledger WHERE refunded <> refunded_tickets
 UNION ALL
@@ -80,4 +90,35 @@ SELECT 'team depth <> parent depth + 1', c.id::text,
  WHERE c.depth <> p.depth + 1
 UNION ALL
 SELECT 'team deeper than 5', t.id::text, format('depth=%s', t.depth)
-  FROM teams t WHERE t.depth > 5;
+  FROM teams t WHERE t.depth > 5
+UNION ALL
+SELECT 'void ticket without refunded_cents, or live ticket with it', t.id::text, t.status
+  FROM tickets t WHERE (t.status = 'void') <> (t.refunded_cents IS NOT NULL)
+UNION ALL
+SELECT 'refund amount <> sum of its tickets refunded_cents', r.id::text,
+       format('amount=%s tickets=%s', r.amount_cents,
+              (SELECT coalesce(sum(t.refunded_cents), 0) FROM tickets t WHERE t.refund_id = r.id))
+  FROM refunds r
+ WHERE r.amount_cents <> (SELECT coalesce(sum(t.refunded_cents), 0) FROM tickets t WHERE t.refund_id = r.id)
+UNION ALL
+SELECT 'refund without exactly one matching ledger entry', r.id::text,
+       format('amount=%s', r.amount_cents)
+  FROM refunds r
+ WHERE (SELECT count(*) FROM ledger_entries l
+         WHERE l.refund_id = r.id AND l.type = 'refund' AND l.amount_cents = r.amount_cents
+           AND l.order_id = r.order_id) <> 1
+UNION ALL
+SELECT 'order status does not match its tickets', o.id::text,
+       format('status=%s live=%s void=%s', o.status,
+              count(*) FILTER (WHERE t.status <> 'void'), count(*) FILTER (WHERE t.status = 'void'))
+  FROM orders o JOIN tickets t ON t.order_id = o.id
+ GROUP BY o.id, o.status
+HAVING (o.status = 'paid' AND count(*) FILTER (WHERE t.status = 'void') > 0)
+    OR (o.status = 'refunded' AND count(*) FILTER (WHERE t.status <> 'void') > 0)
+    OR (o.status = 'partially_refunded' AND (count(*) FILTER (WHERE t.status = 'void') = 0
+                                          OR count(*) FILTER (WHERE t.status <> 'void') = 0))
+    OR o.status IN ('pending', 'cancelled', 'expired')
+UNION ALL
+SELECT 'pending order on a cancelled event', o.id::text, o.status
+  FROM orders o JOIN events e ON e.id = o.event_id
+ WHERE e.status = 'cancelled' AND o.status = 'pending';

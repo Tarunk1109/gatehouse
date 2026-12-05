@@ -38,6 +38,8 @@ def create_event(ctx):
     org, access = visibility.load_access(ctx)
     access.require("events.write")
     body = ctx.json(EventCreateBody)
+    # Semantic 400s (zone, format, DST gap, order) before the team lookup and rights (decision 86).
+    service.resolve_times(body.timezone, body.starts_at_local, body.ends_at_local)
     team_id = _body_team(ctx, org, body.team_id)
     if not access.covers_team(team_id):
         raise forbidden()  # staff in teams: no team, or a team whose events they cover
@@ -76,6 +78,7 @@ def patch_event(ctx):
     event = visibility.load_event(ctx, access)
     access.require("events.write")
     fields = _sent(ctx.json(EventPatchBody))
+    service.merge_event(event, fields)  # 400s (zone, format, DST gap, order) before team checks
     if "team_id" in fields:
         new_team = _body_team(ctx, org, fields["team_id"])
         if _same_team(new_team, event["team_id"]):
@@ -84,7 +87,6 @@ def patch_event(ctx):
             raise forbidden()
         else:
             fields["team_id"] = new_team
-    service.merge_event(event, fields)  # 400s (zone, format, DST gap, order) before any 409
     event = service.update_event(ctx.db, org["id"], ctx.user()["id"], event["id"], fields)
     return ok({"event": serializers.event(event)})
 
@@ -98,6 +100,14 @@ def publish_event(ctx):
     event = visibility.load_event(ctx, access)
     access.require("events.write")
     event = service.publish_event(ctx.db, org["id"], event["id"])
+    return ok({"event": serializers.event(event)})
+
+
+def cancel_event(ctx):
+    org, access = visibility.load_access(ctx)
+    event = visibility.load_event(ctx, access)
+    access.require("events.cancel")
+    event = service.cancel_event(ctx.db, org["id"], event["id"])  # any body is ignored
     return ok({"event": serializers.event(event)})
 
 
@@ -178,6 +188,7 @@ ROUTES = [
     Route("GET", "/orgs/{org_id}/events/{event_id}", get_event),
     Route("PATCH", "/orgs/{org_id}/events/{event_id}", patch_event),
     Route("POST", "/orgs/{org_id}/events/{event_id}/publish", publish_event),
+    Route("POST", "/orgs/{org_id}/events/{event_id}/cancel", cancel_event),
     Route("POST", "/orgs/{org_id}/events/{event_id}/ticket-types", create_ticket_type),
     Route("PATCH", "/orgs/{org_id}/events/{event_id}/ticket-types/{tt_id}", patch_ticket_type),
     Route("GET", "/events", public_list_events),
