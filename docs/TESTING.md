@@ -30,27 +30,28 @@ docker compose logs app                                       # scan for errors 
 
 ## What is in the suite
 
-Counted from the files (`def test_` functions) in the final P5 worktree:
+Counted from the files (`def test_` functions) after the Fable review fixes:
 
 | Folder | Files | Test functions | Content |
 |---|---|---|---|
 | `tests/contract/` | 21 | 191 | Spec rules by area: auth, orgs, events, orders, refunds, ledger, waitlist, check-in, teams, fees and tax, promo codes, transfers, seats, P4 webhooks, attendees and covers, pagination, runtime, opt-in OpenAPI |
-| `tests/security/` | 12 | 43 | Tenancy and priority matrices, team visibility, SSRF, log privacy, P0 review regressions, token handling, authenticated malformed input, PAN persistence and real-secret checks |
-| `tests/concurrency/` | 8 | 16 | Races on orders, refunds, waitlist, teams, promo codes, transfers, seats, imports, locked checkout-limit regression |
-| **Total** | **41** | **250** | |
+| `tests/security/` | 13 | 55 | Tenancy and priority matrices, team visibility, SSRF, log privacy, P0 review regressions, token handling, authenticated malformed input, PAN persistence and real-secret checks, Fable review regressions (webhook URL parsing, DNS deadline, unresolvable hosts, transfer privacy, order limits) |
+| `tests/concurrency/` | 9 | 17 | Races on orders, refunds, waitlist, teams, promo codes, transfers, seats, imports, locked checkout-limit regression, webhook delivery isolation |
+| **Total** | **43** | **263** | |
 
-The final P5 collection contains **303 cases**, more than the function count because several tests are parametrized (pagination variants, release modes, seat price modes, URL lists). The two direct docs checks select enabled/disabled mode with `GATEHOUSE_DOCS_ENABLED=1/0`; the Docker lifecycle case verifies both modes.
+The collection contains **348 cases** (303 at P5), more than the function count because several tests are parametrized (pagination variants, release modes, seat price modes, URL lists). The two direct docs checks select enabled/disabled mode with `GATEHOUSE_DOCS_ENABLED=1/0`; the Docker lifecycle case verifies both modes.
 
 ### Last recorded gates
 
 | Gate | Result | Source |
 |---|---|---|
+| Fable review fixes (17:31 to 17:38 EST) | Clean `down -v` rebuild; **347 passed, 1 docs-enabled-only skip, 392.28 s**, all 5 Docker lifecycle checks enabled; `reconcile.sql` **zero rows**; app logs **14 lines, no errors, 0 known-secret matches** | harness log, Fable review entry |
 | P5 final measurements | **302 passed, 1 docs-mode-only skip, 366.81 s**, all 5 Docker lifecycle checks enabled; complementary disabled-docs check **1 passed in 0.07 s**; both DBs reconcile **zero rows**; gate logs **14 lines, no errors or known secrets** | `harness/measurements/suite-final.txt`, final P5 harness entry |
 | Merge of P4 and Addendum B (`ef79ba6`, 15:52) | **285 passed, 3 Docker-only skipped, 225.80 s**; `reconcile.sql` zero rows; app logs 25 lines, no errors, 500s or secrets | harness log, merge gate |
 | PB4 (`7a14e40`, 15:40) | 223 passed, 2 skipped, 130.27 s | harness log |
 | P4 branch integration (`c083df4`, 14:38) | 206 passed, 3 skipped, 277.27 s; the 3 Docker tests passed separately in 50.42 s (209 total) | harness log |
 
-Historically, the final Codex review of `e0409bf` recorded **287 passed, 1 failed in 272.99 s** with Docker enabled (the env-override test left an empty webhook allowlist, breaking a later receiver test). The final review-fix gate resolved that configuration isolation; P5 ran all five current Docker cases successfully. The P5 suite's only skip is the direct disabled-mode check on a docs-enabled target, covered by the separate run above and by the lifecycle test. Per-phase counts are in [`../HARNESS.md`](../HARNESS.md#gate-table).
+Two final review rounds are fully fixed: **11 findings from Astra** (6 medium, 5 low) and **6 from Fable** (1 medium, 5 low), each with a regression test. Historically, the Astra review of `e0409bf` recorded **287 passed, 1 failed in 272.99 s** with Docker enabled (the env-override test left an empty webhook allowlist, breaking a later receiver test). The final review-fix gate resolved that configuration isolation; P5 ran all five current Docker cases successfully. The P5 suite's only skip is the direct disabled-mode check on a docs-enabled target, covered by the separate run above and by the lifecycle test. Per-phase counts are in [`../HARNESS.md`](../HARNESS.md#gate-table).
 
 ## Concurrency tests and what each proves
 
@@ -75,6 +76,7 @@ Numbers are the load the harness log records for each test.
 | `test_seat_same_claim_many_callers` | same | 50 callers claiming one seat: one winner |
 | `test_import_capacity_race` | `tests/concurrency/test_p4_import.py` | Two imports competing for the last unit never create partial tickets |
 | `test_login_rate_limit_concurrent` | `tests/security/test_review_p0.py` | Concurrent wrong guesses cannot exceed the login threshold |
+| `test_hanging_endpoint_does_not_block_other_work` | `tests/concurrency/test_webhook_delivery_isolation.py` | With 8 deliveries queued for an endpoint that never answers, another org's delivery arrives in under 3 s, a backdated order expires in under 3 s, and the hanging webhook never has two requests in flight |
 | `test_exactly_once_logical_concurrent_action` and `test_exactly_once_restart` | `tests/contract/test_p4_webhooks.py` | One logical delivery per subscribed webhook under concurrency and across a restart (the restart test needs `GATEHOUSE_DOCKER_TESTS=1`) |
 
 ## `reconcile.sql` invariants in plain words

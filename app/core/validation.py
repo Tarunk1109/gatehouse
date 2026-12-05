@@ -3,6 +3,7 @@
 Error messages use only pydantic's `loc` and `msg`, never `input`, so values such
 as passwords and card numbers are never echoed back.
 """
+import json
 import re
 from functools import lru_cache
 from typing import Annotated, get_args
@@ -96,10 +97,40 @@ def describe(exc: ValidationError, model: type[BaseModel]) -> str:
     return "; ".join(dict.fromkeys(parts)) or "The request is invalid."
 
 
-def parse_model(model: type[StrictModel], raw: bytes) -> StrictModel:
+_INT_DIGITS = 4300  # CPython's int/str conversion limit
+_HUGE = 10 ** (_INT_DIGITS - 1)
+
+
+def _clamped_int(s: str) -> int:
+    if len(s.lstrip("-")) <= _INT_DIGITS:
+        return int(s)
+    return -_HUGE if s.startswith("-") else _HUGE
+
+
+def _no_constant(_name: str):
+    raise ValueError()
+
+
+def _parse_big_ints(model: type[StrictModel], raw: bytes) -> StrictModel:
+    """The same body through the stdlib parser, with integers too long for pydantic's
+    JSON parser clamped (sign kept). Only used once pydantic called the JSON invalid."""
+    try:
+        obj = json.loads(raw.decode("utf-8"), parse_int=_clamped_int, parse_constant=_no_constant)
+        return model.model_validate(obj, strict=True)
+    except ValidationError as exc:
+        raise validation(describe(exc, model)) from None
+    except (ValueError, RecursionError):
+        raise validation() from None
+
+
+def parse_model(model: type[StrictModel], raw: bytes, *, big_ints: bool = False) -> StrictModel:
+    """big_ints: an integer literal longer than pydantic accepts is still an integer
+    (clamped) instead of invalid JSON."""
     try:
         return model.model_validate_json(raw or b"", strict=True)
     except ValidationError as exc:
+        if big_ints and raw and all(e.get("type") == "json_invalid" for e in exc.errors()):
+            return _parse_big_ints(model, raw)
         raise validation(describe(exc, model)) from None
     except (ValueError, RecursionError):  # pathological nesting etc.
         raise validation() from None

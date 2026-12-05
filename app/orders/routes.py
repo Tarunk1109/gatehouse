@@ -17,7 +17,7 @@ from app.core.db import all_rows, scalar
 from app.core.errors import ApiError, forbidden, not_found, validation
 from app.core.http import Route, json_response, ok
 from app.orders import service
-from app.orders.schemas import OrderCreateBody, PayBody
+from app.orders.schemas import QUANTITY_CEILING, OrderCreateBody, PayBody
 
 
 def _load_visible_order(ctx) -> tuple[dict, bool, str | None]:
@@ -63,7 +63,7 @@ def _merge_lines(body: OrderCreateBody) -> tuple[dict[str, int], dict[str, list[
         else:
             if tt_id in seats:
                 raise validation()
-            lines[tt_id] = lines.get(tt_id, 0) + line.quantity
+            lines[tt_id] = min(lines.get(tt_id, 0) + line.quantity, QUANTITY_CEILING)
     return lines, seats
 
 
@@ -73,7 +73,7 @@ def create_order(ctx):
     if scalar(ctx.db, "SELECT id FROM events WHERE id = :id AND status = 'published'",
               id=event_id) is None:
         raise not_found()
-    body = ctx.json(OrderCreateBody)
+    body = ctx.json(OrderCreateBody, big_ints=True)
     key = ctx.idempotency_key()
     lines, seats = _merge_lines(body)
     status, payload = service.create_order(ctx.db, user, event_id, key, lines, body.promo_code, seats)

@@ -124,19 +124,23 @@ authenticated run. Semgrep: **290 rules / 73 app files / 0 findings**.
 Gitleaks: **18 non-merge commits / 0 findings**. Commands, raw results and
 coverage limits: [`harness/measurements/`](harness/measurements/).
 
-Current test inventory: **250 functions in 41 files; 303 collected cases**.
+Current test inventory: **263 functions in 43 files; 348 collected cases**.
 Traceability: **174/176 rules map to tests (159 exact names, 15 aliases)**;
 the remaining **2/176** map to the measured load script and gitleaks.
-Final P5 regression: **302 passed, 1 mode-specific skip in 366.81 s**, with all
-five Docker lifecycle checks enabled. The complementary disabled-docs test
-passed separately in **0.07 s**. Both databases reconcile to **zero rows**.
+Final gate (after the Fable review fixes, 17:38 EST): clean `down -v` rebuild,
+**347 passed, 1 mode-specific skip in 392.28 s**, with all five Docker lifecycle
+checks enabled (the skip is the docs-enabled-only check; the stack ran with
+docs off). `reconcile.sql` returned **zero rows**; app logs had **14 lines,
+0 errors, 0 matches** for the generated DB password, cursor secret, both mock
+card numbers and the test password. The earlier P5 regression was 302 passed,
+1 skip in 366.81 s.
 
 ## Known limitations
 
 - **Local performance scope.** At 50 clients for 60 seconds, all seven route p95s were under 500 ms (worst: order creation, 327.86 ms; 25,240 requests, zero errors). This is a local mixed workload, not a production capacity guarantee. Raw results: [`harness/measurements/load.json`](harness/measurements/load.json).
-- **Review history.** The 6 medium and 5 low findings from the review of `e0409bf` were subsequently resolved by the documentation and final review-fix commits. No critical or high findings were recorded. See [`harness/review-findings.md`](harness/review-findings.md).
+- **Review history.** Two final review rounds, both fully fixed: **11 findings from Astra** (review of `e0409bf`: 6 medium, 5 low) and **6 findings from Fable** (transfers, promos, seats and webhooks: 1 medium, 5 low), each with a regression test. No critical or high findings were recorded; 0 remain open. See [`harness/review-findings.md`](harness/review-findings.md).
 - A `GET` on an order can show `pending` for up to about a second after its hold expires, until the sweeper runs (decision 49).
-- Webhook secrets are stored in plaintext, because HMAC signing needs them. Delivery is at least once, with no ordering guarantee. A webhook host that does not resolve at registration is accepted, and rejected at delivery until it resolves.
+- Webhook secrets are stored in plaintext, because HMAC signing needs them. Delivery is at least once, with no ordering guarantee. A webhook host that does not resolve at registration is 400, unless it is in `WEBHOOK_ALLOWED_HOSTS` (decision 141).
 - Pagination cursors are signed with a generated secret, so they stop working after `docker compose down -v`.
 - P4 and PB4 were built and reviewed by the same model (Codex). P5 added a separate read-only `security-reviewer` pass over the measurement/schema changes (0 new findings); this does not retroactively establish cross-model review of the original build.
 - `docs/plans/pb4-draft/` is untracked scratch left from the PB4 draft and is not part of the documentation.

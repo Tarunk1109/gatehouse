@@ -13,7 +13,7 @@ conditional UPDATE on the ticket), so the races resolve on the ticket row lock:
 from sqlalchemy.engine import Connection
 
 from app import serializers
-from app.core.db import one, scalar
+from app.core.db import one
 from app.core.errors import conflict, not_found
 from app.core.security import new_ticket_code
 from app.orders.service import TICKET_COLUMNS
@@ -48,13 +48,14 @@ def transfer(db: Connection, user: dict, ticket: dict, to_email: str) -> dict:
         raise conflict("transfer_closed")
     if row["transfer_count"] >= MAX_TRANSFERS:
         raise conflict("transfer_limit_reached")
-    name = scalar(db, "SELECT name FROM users WHERE email = :em", em=to_email)
+    # holder_name is cleared, never looked up: a name taken from `users` would tell the
+    # sender whether `to_email` has an account (DECISIONS 108).
     updated = one(
         db,
-        "UPDATE tickets SET holder_email = :em, holder_name = :nm, code = :code,"
+        "UPDATE tickets SET holder_email = :em, holder_name = NULL, code = :code,"
         " transfer_count = transfer_count + 1 WHERE id = :id"
         f" RETURNING {TICKET_COLUMNS}",
-        em=to_email, nm=name, code=new_ticket_code(), id=row["id"],
+        em=to_email, code=new_ticket_code(), id=row["id"],
     )
     emit(db, event["org_id"], "ticket.transferred",
          {"ticket": serializers.ticket_webhook(updated), "from_email": row["holder_email"],

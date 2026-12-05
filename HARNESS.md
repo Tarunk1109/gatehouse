@@ -6,7 +6,19 @@ How Gatehouse was built with coding agents on Saturday, December 5, 2026: who di
 
 The build history below describes `master` through `e0409bf` (15:53 EST).
 The final review-fix gate is recorded at `8e146ae`; P5 was subsequently measured
-on `master` starting from `71cd8e1`. P6 remains a separate ship gate.
+on `master` starting from `71cd8e1`. The Fable review fixes and their gate
+(17:38 EST) follow `17d61db`. P6 remains a separate ship gate.
+
+## Final numbers
+
+- **Tests:** 263 test functions in 43 files (contract 191 in 21, security 55 in
+  13, concurrency 17 in 9), **348 collected cases**.
+- **Final gate (17:31 to 17:38 EST):** clean `docker compose down -v` rebuild,
+  `GATEHOUSE_DOCKER_TESTS=1`, **347 passed, 1 skipped in 392.28 s** (the skip is
+  the docs-enabled-only check; the stack ran with docs off). `reconcile.sql`
+  **zero rows**; app logs **14 lines, 0 errors, 0 known-secret matches**.
+- **Review rounds:** **11 findings from Astra** (6 medium, 5 low) and **6 from
+  Fable** (1 medium, 5 low), **all 17 fixed**, 0 critical or high.
 
 ## Final P5 measurements
 
@@ -236,6 +248,7 @@ Commits, in order:
 | PB4 Reserved seats | 15:40 | 223 passed, 2 skipped, 130.27 s | 0 rows | Built by Codex; 36 new cases |
 | P4 + Addendum B merge | 15:51 | **285 passed, 3 skipped, 225.80 s** | 0 rows | 9 new regressions; 25 log lines, no errors or secrets |
 | P5 Hardening | 17:06 | 302 passed, 1 mode-specific skip, 366.81 s; complementary disabled-docs case passed separately | 0 rows on both DBs | 6,956 fuzz cases / 0 server errors; 25,240 load requests / 0 errors; worst route p95 327.86 ms; both scans 0 findings |
+| Fable review fixes | 17:38 | 347 passed, 1 mode-specific skip, 392.28 s, Docker tests enabled | 0 rows | 6 findings fixed; 13 new test functions (45 cases); 14 log lines, no errors or secrets |
 | P6 Ship | separate gate | Outside this measurement task | Outside this measurement task | P5 results do not assert a P6 ship gate |
 
 ## How each addendum was handled
@@ -276,7 +289,7 @@ Other P4 log lines record test-environment issues, not app bugs: two P4 tests we
 
 ## Cross-model review findings and fixes
 
-`harness/review-findings.md` holds six findings from the Codex review of P0 at commit `7a59784`, all fixed (table below). Its working-tree copy also carries a second, final Codex review of `master` at `e0409bf`, written after the gate table above and not part of the docs commit that added this file (see [the final review](#final-review-of-e0409bf)).
+`harness/review-findings.md` holds six findings from the Codex review of P0 at commit `7a59784`, all fixed (table below). Its working-tree copy also carries a second, final Codex review of `master` at `e0409bf`, written after the gate table above and not part of the docs commit that added this file (see [the final review](#final-review-of-e0409bf-astra)). A third, by Fable, follows it ([Fable review](#fable-review-after-e0409bf)).
 
 The P0 findings:
 
@@ -291,7 +304,7 @@ The P0 findings:
 
 That is 5 medium and 1 low, none critical or high, so no `review:`-prefixed regression test was needed under the `AGENTS.md` rule beyond the six tests added with the fix commit (`80d2bfc`, "review: fix P0 findings", 12:38, six minutes after the P1 commit). Later review results (P4 deadline and allowlist, PB4 label aliasing, HTTPX log leak) were logged in `harness-log.md` only.
 
-### Final review of `e0409bf`
+### Final review of `e0409bf` (Astra)
 
 This is the historical review state. All eleven findings below were subsequently
 resolved by `45cb906` (documentation) and `8e146ae` (the ten remaining fixes).
@@ -305,6 +318,21 @@ Recorded in the working-tree copy of `harness/review-findings.md` at the time of
 5. Resolve a body-referenced event team before timezone or date errors (medium; conflicts with decision 86).
 
 The other open findings are low or medium input-cap mismatches on promo codes, amount and redemption limits, a 101-ticket-type promo list, and a four-digit year format. Nothing in this docs commit fixes them (the task forbade touching `app/`, `tests/` and the scripts); see the file for the full list.
+
+### Fable review after `e0409bf`
+
+A read-only review of transfers, promos, seats and webhooks recorded **6 findings (1 medium, 5 low)**, all fixed by Opus in Cursor with a regression test each (`tests/security/test_review_fable.py`, `tests/concurrency/test_webhook_delivery_isolation.py`; decisions 141 to 146), Run against the old container first, 31 of the 45 new cases failed; the other 14 cover behavior that was already correct (for example wrong-type quantities):
+
+| Severity | Problem | Fix |
+|---|---|---|
+| medium | Delivery shared one thread with the expiry sweeper; a hanging endpoint delayed every org's deliveries (10.5 s observed) and order expiry | 3 delivery threads per process, separate from the sweeper, at most one delivery in flight per webhook |
+| low | Registration DNS had no deadline and held a DB connection | 2 s deadline on a bounded resolver pool; connection released before resolving |
+| low | Unresolvable hosts and metadata names accepted at registration | 400 unless allowlisted (decision 19 in PLAN section 5 amended) |
+| low | Registration and delivery parsed URLs differently | One parser; whitespace, control characters and bad ports are 400; IDNA host sent |
+| low | Transfer revealed whether the recipient has an account | `holder_name` cleared on transfer |
+| low | Quantities above 1,000,000 or seat lists above 1,000 returned `validation_error` | `max_per_order_exceeded` at any size; `validation_error` only for wrong types |
+
+Across both final rounds: **11 Astra findings and 6 Fable findings, 17 of 17 fixed.**
 
 Limits of the cross-model review as run:
 

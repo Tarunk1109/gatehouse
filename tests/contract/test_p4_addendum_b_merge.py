@@ -193,7 +193,9 @@ def test_attendee_list_seats_and_current_holder(client):
     assert by_id[moved['id']] == moved
     assert {t['seat'] for t in all_tickets} == {'A1', 'Bal-3', None}
     assert attendee_rows(client, owner, oid, eid, q=recipient['email'].upper()) == [moved]
-    assert attendee_rows(client, owner, oid, eid, q='CURRENT HOLDER') == [moved]
+    # A transfer clears holder_name (DECISIONS 108, 144), so the account name never matches.
+    assert moved['holder_name'] is None
+    assert attendee_rows(client, owner, oid, eid, q='CURRENT HOLDER') == []
     previous = attendee_rows(client, owner, oid, eid, q=buyer['email'])
     assert {t['id'] for t in previous} == {t['id'] for t in paid['tickets'] if t['id'] != moved['id']}
     pages = walk_pages(client, event_path(oid, eid) + '/attendees', headers=auth(owner), limit=1)
@@ -219,7 +221,7 @@ def test_csv_export_seat_column_current_holder_and_all_statuses(client):
     assert len(rows) == 4 and all(set(row) == set(CSV_COLUMNS) for row in rows)
     exported = {row['ticket_id']: row for row in rows}
     assert exported[moved['id']]['email'] == recipient['email']
-    assert exported[moved['id']]['name'] == recipient['name']
+    assert exported[moved['id']]['name'] == ''  # holder_name is null after a transfer (DECISIONS 108, 144)
     assert exported[moved['id']]['seat'] == 'A1'
     assert exported[moved['id']]['status'] == 'valid'
     assert exported[by_seat['Bal-3']['id']]['seat'] == 'Bal-3'

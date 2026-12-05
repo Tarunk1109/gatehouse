@@ -301,7 +301,7 @@ A failure rolls the key row back, so failed requests never consume a key.
 16. Import and cover upload on a cancelled event return 409 `event_cancelled`.
 17. Ticket `code` is visible to the buyer, the holder and org members. It is never in webhooks, the CSV export or logs.
 18. `cover_url` is the relative path `/api/events/{id}/cover`. The public cover is 404 for unpublished events or when no cover exists.
-19. Webhook URLs with userinfo are rejected. An unresolvable host is accepted at registration and enforced at delivery. A blocked delivery counts as a failed attempt. Deleting a webhook drops its pending deliveries. No ordering guarantee.
+19. Webhook URLs with userinfo are rejected. An unresolvable host, or a cloud metadata name (`metadata.google.internal`, `metadata`), is 400 at registration unless it is in `WEBHOOK_ALLOWED_HOSTS` (amended after the Fable review; DECISIONS 141). A blocked delivery counts as a failed attempt. Deleting a webhook drops its pending deliveries. No ordering guarantee.
 20. Webhook secrets are stored in plaintext, because HMAC needs them.
 21. Public routes ignore the `Authorization` header.
 22. 413 is evaluated after 401, 404 and 403. JSON bodies over 1 MiB are 413. Strings have length caps (title 200, description 10,000, name 200).

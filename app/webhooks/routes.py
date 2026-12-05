@@ -31,7 +31,10 @@ def create(ctx):
     b = ctx.json(Body)
     if not set(b.events) <= EVENT_TYPES:
         raise validation()
+    ctx.release_db()
     resolve(b.url)
+    a = visibility.load_access(ctx)[1]
+    a.require_lead_scope()
     secret = secrets.token_urlsafe(32)
     row = one(ctx.db, 'INSERT INTO webhooks (org_id,url,event_types,secret,lead_user_id) VALUES (:org,:url,:events,:secret,:lead) RETURNING *', org=a.org_id, url=b.url, events=list(dict.fromkeys(b.events)), secret=secret, lead=None if a.is_owner else a.user_id)
     return created({'webhook': ser.webhook(row), 'secret': secret})

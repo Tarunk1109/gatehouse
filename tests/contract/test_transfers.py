@@ -10,8 +10,8 @@ Shapes and rules follow DECISIONS 106-114:
   and staff included, and the buyer once the ticket is passed on (DECISIONS 106).
 - Check order: 401 > not the holder 404 > body 400 > ticket_void > ticket_checked_in >
   transfer_closed > transfer_limit_reached (DECISIONS 107).
-- `to_email` is trimmed and lowercased; `holder_name` becomes the name of the account
-  with that email, or null when there is none (DECISIONS 107, 108).
+- `to_email` is trimmed and lowercased; `holder_name` becomes null, whether or not
+  the recipient has an account, so a transfer never reveals that (DECISIONS 107, 108).
 - The buyer's `GET /orders/{id}` and `GET /me/orders` omit the `code` key on tickets
   someone else holds; `/me/orders` items carry `tickets` (DECISIONS 110, 111).
 
@@ -74,6 +74,12 @@ from conftest import (
 
 # Fields a transfer may change; everything else on the ticket stays as it was.
 CHANGING = {"holder_email", "holder_name", "code", "transfer_count"}
+
+
+def _moved_to(user: dict) -> dict:
+    """The holder after a transfer: the recipient's email, never their account name."""
+    return {"email": user["email"], "name": None}
+
 
 PRICE, FEE, BPS = 2000, 150, 1300
 TAX = 280           # (2000 + 150) * 1300 / 10000 = 279.5, halves up
@@ -150,7 +156,7 @@ def test_transfer_basic(client):
     # The recipient's address is sent in another case: it is stored normalized.
     friend, f_tok = register_user(client, email=unique_email("friend"), name="Fran Friend")
     moved = assert_ticket_body(post_transfer(client, s.b_tok, t1["id"], friend["email"].upper()))
-    assert_ticket_shape(moved, order_id=order_id, holder=friend)
+    assert_ticket_shape(moved, order_id=order_id, holder=_moved_to(friend))
     assert moved["holder_email"] == friend["email"] == friend["email"].lower()
     assert moved["code"] != t1["code"]
     assert moved["transfer_count"] == 1
@@ -202,7 +208,7 @@ def test_transfer_basic(client):
     assert f["order"]["status"] == "paid"
     (ft,) = f["tickets"]
     fm = transfer_ticket(client, s.b_tok, ft["id"], friend["email"])
-    assert_ticket_shape(fm, order_id=f["order"]["id"], holder=friend)
+    assert_ticket_shape(fm, order_id=f["order"]["id"], holder=_moved_to(friend))
     assert fm["transfer_count"] == 1 and fm["code"] != ft["code"]
     assert (fm["price_paid_cents"], fm["fee_cents"], fm["tax_cents"]) == (0, 0, 0)
     _same_except(fm, ft)
@@ -277,7 +283,7 @@ def test_transfer_holder_only(client):
     (ot,) = po["tickets"]
     assert fetch_ticket(client, s.o_tok, ot["id"]) == ot
     om = transfer_ticket(client, s.o_tok, ot["id"], s.staff["email"])
-    assert_ticket_shape(om, order_id=po["order"]["id"], holder=s.staff)
+    assert_ticket_shape(om, order_id=po["order"]["id"], holder=_moved_to(s.staff))
     _not_found(get_ticket(client, s.o_tok, ot["id"]))
     _not_found(post_transfer(client, s.o_tok, ot["id"], unique_email()))
     assert fetch_ticket(client, s.s_tok, ot["id"]) == om
@@ -395,7 +401,7 @@ def test_transfer_limit(client):
     codes = [t["code"]]
 
     m1 = transfer_ticket(client, s.b_tok, t["id"], bea["email"])
-    assert_ticket_shape(m1, order_id=order_id, holder=bea)
+    assert_ticket_shape(m1, order_id=order_id, holder=_moved_to(bea))
     assert m1["transfer_count"] == 1
     codes.append(m1["code"])
     b_tok = login_token(client, bea["email"])
@@ -443,7 +449,7 @@ def test_transfer_limit(client):
     # buyer -> Bea is three transfers. Once refunded, ticket_void comes before the limit.
     n1 = transfer_ticket(client, s.b_tok, t2["id"], bea["email"])
     n2 = transfer_ticket(client, b_tok, t2["id"], s.buyer["email"])
-    assert_ticket_shape(n2, order_id=order_id, holder=s.buyer)
+    assert_ticket_shape(n2, order_id=order_id, holder=_moved_to(s.buyer))
     n3 = transfer_ticket(client, s.b_tok, t2["id"], bea["email"])
     assert [n["transfer_count"] for n in (n1, n2, n3)] == [1, 2, 3]
     assert len({t2["code"], n1["code"], n2["code"], n3["code"]}) == 4
@@ -552,7 +558,7 @@ def test_transfer_code_hidden(client):
 
     # Passed back to the buyer, the ticket shows its (new) code to the buyer again.
     back = transfer_ticket(client, f_tok, t1["id"], s.buyer["email"])
-    assert_ticket_shape(back, order_id=order_id, holder=s.buyer)
+    assert_ticket_shape(back, order_id=order_id, holder=_moved_to(s.buyer))
     assert back["code"] not in (t1["code"], m1["code"]) and back["transfer_count"] == 2
     body = _order_body(client, s.b_tok, order_id)
     assert body["tickets"] == [back, _hidden(m2), t3]
@@ -636,7 +642,7 @@ def test_transfer_then_refund(client):
 
     # For its new holder the ticket is now void.
     v = fetch_ticket(client, f_tok, t1["id"])
-    assert_ticket_shape(v, order_id=order_id, holder=friend)
+    assert_ticket_shape(v, order_id=order_id, holder=_moved_to(friend))
     assert v["status"] == "void" and v["refunded_cents"] == PRICE + TAX
     assert v["transfer_count"] == 1 and v["holder_email"] == friend["email"]
     _same_except(v, m1, {"status", "refunded_cents"})

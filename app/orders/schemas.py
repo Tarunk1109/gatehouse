@@ -1,7 +1,7 @@
 """Order and payment bodies."""
 from typing import Annotated, Any
 
-from pydantic import Field
+from pydantic import AfterValidator, Field
 
 from app.core.http import JSON_MAX_BYTES
 from app.core.validation import StrictModel, text
@@ -9,11 +9,16 @@ from app.core.validation import StrictModel, text
 MAX_LINES = 100
 
 
+# One above the largest max_per_order a ticket type can have: any quantity at or above
+# it exceeds every limit, so larger values are clamped to it (DECISIONS 146).
+QUANTITY_CEILING = 1_001
+
+
 class OrderLine(StrictModel):
     ticket_type_id: text(1, 64)
-    # Bounded only for sanity; the merged max_per_order check gives the specific 400.
-    quantity: Annotated[int, Field(ge=1, le=1_000_000)] = None
-    seats: Annotated[list[text(1, 10)], Field(min_length=1, max_length=1000)] = None
+    # No upper bound: the merged max_per_order check gives the specific 400.
+    quantity: Annotated[int, Field(ge=1), AfterValidator(lambda q: min(q, QUANTITY_CEILING))] = None
+    seats: Annotated[list[text(1, 10)], Field(min_length=1)] = None
 
 
 class OrderCreateBody(StrictModel):

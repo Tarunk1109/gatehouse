@@ -117,6 +117,11 @@ class Ctx:
             self._conn.begin()
         return self._conn
 
+    def release_db(self) -> None:
+        """Roll back and return the connection before slow non-DB work; nothing may
+        have been written yet. The next `db` access opens a fresh transaction."""
+        self._close()
+
     def _commit(self) -> None:
         if self._conn is not None:
             self._conn.commit()
@@ -152,10 +157,10 @@ class Ctx:
             raise not_found() from None
 
     # -- step 4: input
-    def json(self, model: type[StrictModel]) -> Any:
+    def json(self, model: type[StrictModel], *, big_ints: bool = False) -> Any:
         if self._oversize:
             raise too_large()
-        return parse_model(model, self._body)
+        return parse_model(model, self._body, big_ints=big_ints)
 
     def file(self) -> bytes:
         """The `file` field of a multipart upload."""

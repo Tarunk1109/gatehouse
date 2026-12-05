@@ -16,7 +16,7 @@ app/
   auth/ orgs/ teams/ events/ promos/ orders/ transfers/ refunds/ ledger/ waitlist/ checkin/
   attendees/ covers/ webhooks/      each: routes.py (+ service.py, schemas.py where needed)
   inventory/service.py   the only code that changes capacity counters and seat states
-  worker/                loop.py (one daemon thread per process), sweeper.py
+  worker/                loop.py (per process: one sweeper thread, 3 delivery threads), sweeper.py
 migrations/        001 to 007 and 010, plain SQL, applied once by entrypoint.sh
 scripts/reconcile.sql   30 invariants; zero rows means healthy
 ```
@@ -53,7 +53,7 @@ flowchart LR
         Services --> Promos["promos/service.py"]
         Services --> Outbox["webhooks/outbox.py<br/>emit()"]
         Routes --> Serializers["serializers.py"]
-        Worker["worker thread<br/>sweeper + delivery"] --> Services
+        Worker["sweeper thread +<br/>3 delivery threads"] --> Services
         Worker --> Delivery["webhooks/delivery.py<br/>+ ssrf.py"]
     end
 
@@ -498,7 +498,7 @@ sequenceDiagram
     else transfer_count is 3
         S-->>C: 409 transfer_limit_reached
     else
-        S->>DB: holder_email, holder_name, NEW code, transfer_count + 1
+        S->>DB: holder_email, holder_name = NULL, NEW code, transfer_count + 1
         S->>O: emit ticket.transferred {ticket without code, from_email, to_email}
         S-->>C: 200 {ticket} with the new code
     end
