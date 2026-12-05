@@ -6,7 +6,7 @@ Append one line per event as it happens. This feeds the Harness Engineering Repo
 | Phase | Gate passed at | Notes |
 |---|---|---|
 | P0 Foundation | 12:12 | Clean `down -v && up` healthy in 7 s. 24/24 tests green (22 contract/security + R2 restart, R3 env override). Malformed JSON, unknown route, wrong method, NUL byte, lone surrogate, 2 MB body all give enveloped 4xx. `ORDER_HOLD_SECONDS=2` confirmed in app settings. No secrets in logs. |
-| P1 Tenancy + catalogue | | |
+| P1 Tenancy + catalogue | 12:31 | Clean `down -v && up` healthy in 2 s. 53 passed, 2 skipped (docker-only). New: O1-O8, E1-E8, E10-E13, E15 (no-orders part), R5 priority matrix and R6 cross-tenant matrix over all 14 P1 org routes plus public, R7, R9 on 4 lists at 101 items. Mutual-demotion race: 10 rounds per run plus 50-owner mass self-demotion, all green. E14/E16 moved to P2 (DECISIONS P-3). Tests passed on first run, so the suite caught no app bugs this phase. No errors or secrets in logs. |
 | P2 Orders core | | |
 | P3 Money + queue | | |
 | P4 Edge | | |

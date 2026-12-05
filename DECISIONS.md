@@ -33,3 +33,32 @@ the spec wins, then the CLAUDE.md amendments, then the plan.
 15. **Tokens** are opaque 256-bit random strings. Only their SHA-256 is stored. Each expires 24 h after it is issued (no sliding renewal). Logout deletes only the token used for that request; other sessions of the same user stay valid.
 16. **Bearer parsing:** the scheme is case-insensitive. Tokens are read only from the `Authorization` header, never from the query string or cookies.
 17. **`user` objects** are exactly `{id, email, name, created_at}`. `name` is 1 to 200 characters after trimming.
+
+## Plan conflicts (P1)
+
+| # | Plan said | We do | Why |
+|---|---|---|---|
+| P-3 | P1 gate: "contract tests for sections A, O, E1-E16" (PLAN §3) | P1 gates on A, O, E1-E13 and the no-orders part of E15 (`remaining == quantity` on a fresh ticket type). E14 (sales window), the held/sold part of E15, and E16 (`quantity_below_sold`) are tested at P2, as the traceability matrix (PLAN §8) already says. The `quantity_below_sold` check itself is implemented at P1. | Those rules can only be observed once orders exist. The plan contradicts itself (§3 vs §8); the matrix is the more specific statement. |
+| P-4 | E9 "any change to a cancelled event" is P3 | The `event_cancelled` checks on PATCH, publish and ticket-type writes are coded at P1, tested at P3 when the cancel route exists | Nothing can make an event cancelled before P3. |
+
+## Orgs and members (P1)
+
+18. **Org shape:** `{"org": {id, name, slug, created_at}}`. Org list items are the flat org fields plus the caller's `role`, ordered by when the caller joined.
+19. **Org body:** `name` 1 to 200 characters after trimming. `slug` must already match `^[a-z0-9-]{3,40}$`; it is not lowercased or trimmed for you (uppercase is 400).
+20. **Member shape:** exactly `{user, role}`. The member list is ordered by join time (the creator first).
+21. **Add member:** `email` must be a string (else 400). It is trimmed and lowercased; if no user has it, 404. Only then is `role` checked (`owner` or `staff`, else 400). This follows the spec's priority (404 before 400).
+22. **Member PATCH/DELETE ordering:** the target membership lookup (404) runs before the owner check (403), per the pipeline. So staff targeting a non-member gets 404, and staff targeting a member gets 403.
+23. **Last owner:** the org row is locked (`FOR NO KEY UPDATE`) before owners are counted, so two owners demoting each other at once leave exactly one owner, and the other request gets 409 `last_owner`. An owner may demote or remove themselves while another owner remains. PATCH to the role the member already has is a 200 no-op.
+
+## Events and ticket types (P1)
+
+24. **Event shape:** `{"event": {id, org_id, title, description, timezone, starts_at_local, ends_at_local, starts_at, ends_at, status, cover_url, created_at}}`. `starts_at_local`/`ends_at_local` are echoed exactly as sent (`2027-03-14T10:00` stays without seconds). `cover_url` is null until a cover is uploaded.
+25. **Event body:** `title` 1 to 200 characters after trimming (required), `description` optional (default `""`, max 10,000), `timezone`, `starts_at_local`, `ends_at_local` required. Local times are `YYYY-MM-DDTHH:MM` or `YYYY-MM-DDTHH:MM:SS`; offsets, `Z`, fractions or impossible dates are 400 `validation_error`. Events may be created in the past.
+26. **Event PATCH:** only the fields sent change. `null` for any field is 400. `{}` is a 200 no-op. Changing only `timezone` recomputes both UTC times from the stored local strings and re-checks the DST gap and `ends_at > starts_at`. Published events may be edited.
+27. **Ticket type shape:** `{id, event_id, name, price_cents, quantity, max_per_order, sales_start, sales_end, remaining, created_at}`. Event detail returns `ticket_types` oldest first, unpaginated.
+28. **Ticket type body:** `name` 1 to 200 characters after trimming (required), `price_cents` and `quantity` required, `max_per_order` optional (default 10). `sales_start`/`sales_end` are optional and nullable; ISO 8601 with `Z` or an offset, and a value without an offset is UTC. If both are set, `sales_end` must be after `sales_start` (400). In PATCH, `null` clears a window bound and the order check uses the merged values. Names need not be unique.
+29. **Quantity PATCH:** lowering `quantity` to exactly sold + held is allowed; below it is 409 `quantity_below_sold`. The ticket type row is locked while checking.
+30. **Publish:** a published event returns 200 unchanged. A draft with no ticket types is 409 `no_ticket_types`. Publish, PATCH and ticket-type writes on a cancelled event are 409 `event_cancelled`, evaluated after body validation (400 first).
+31. **Public catalogue:** `GET /api/events?org=` with an unknown or malformed slug returns an empty list. Public routes ignore the `Authorization` header entirely (an invalid token is not a 401). Public event detail has the same `{event, ticket_types}` shape as the member route.
+32. **Staff adding a member with an unknown email** gets 403, not 404. The owner check runs before the body is read (pipeline step 3 before step 4), so a non-owner never learns whether an email is registered. The spec's "404 before 403" applies to resources in the path, and the body's email is not one.
+33. **Concurrent mutual demotion, serialized:** the last-owner count is checked under the org lock *before* re-checking that the actor is still an owner. So the losing request always gets 409 `last_owner`, whether the two requests overlap or run one after the other. A demoted actor whose change would not hit the last-owner rule gets 403.

@@ -1,0 +1,196 @@
+"""Events and ticket types.
+
+Lock order (CLAUDE.md rule 5): event, then ticket types. Event PATCH and publish
+take the event exclusively (FOR NO KEY UPDATE); ticket type writes take it
+FOR SHARE so they serialize against cancel and publish but not each other.
+"""
+from datetime import datetime
+
+from sqlalchemy.engine import Connection
+
+from app.core.db import all_rows, execute, one, scalar
+from app.core.errors import conflict, not_found, validation
+from app.core.timeutil import local_to_utc, parse_local, parse_utc, zone
+from app.inventory import service as inventory
+
+EVENT_FIELDS = ("title", "description", "timezone", "starts_at_local", "ends_at_local")
+_TIME_FIELDS = frozenset({"timezone", "starts_at_local", "ends_at_local"})
+
+
+# ---------------------------------------------------------------- loads
+
+def load_event(db: Connection, org_id, event_id) -> dict | None:
+    """An event scoped by its org (never by id alone)."""
+    return one(
+        db,
+        "SELECT e.id, e.seq, e.org_id, e.title, e.description, e.timezone,"
+        " e.starts_at_local, e.ends_at_local, e.starts_at, e.ends_at, e.status, e.created_at,"
+        " EXISTS (SELECT 1 FROM event_covers c WHERE c.event_id = e.id) AS has_cover"
+        " FROM events e WHERE e.id = :id AND e.org_id = :org",
+        id=event_id, org=org_id,
+    )
+
+
+def load_public_event(db: Connection, event_id) -> dict | None:
+    return one(
+        db,
+        "SELECT e.id, e.seq, e.org_id, e.title, e.description, e.timezone,"
+        " e.starts_at_local, e.ends_at_local, e.starts_at, e.ends_at, e.status, e.created_at,"
+        " EXISTS (SELECT 1 FROM event_covers c WHERE c.event_id = e.id) AS has_cover"
+        " FROM events e WHERE e.id = :id AND e.status = 'published'",
+        id=event_id,
+    )
+
+
+def load_ticket_type(db: Connection, event_id, tt_id) -> dict | None:
+    """A ticket type scoped by its event."""
+    return one(
+        db,
+        "SELECT id, seq, event_id, org_id, name, price_cents, quantity, max_per_order,"
+        " sales_start, sales_end, sold_count, held_count, created_at"
+        " FROM ticket_types WHERE id = :id AND event_id = :e",
+        id=tt_id, e=event_id,
+    )
+
+
+def list_ticket_types(db: Connection, event_id) -> list[dict]:
+    return all_rows(
+        db,
+        "SELECT id, seq, event_id, org_id, name, price_cents, quantity, max_per_order,"
+        " sales_start, sales_end, sold_count, held_count, created_at"
+        " FROM ticket_types WHERE event_id = :e ORDER BY seq",
+        e=event_id,
+    )
+
+
+def _lock_event(db: Connection, event_id, exclusive: bool) -> dict:
+    if exclusive:
+        row = one(db, "SELECT id, status FROM events WHERE id = :id FOR NO KEY UPDATE", id=event_id)
+    else:
+        row = one(db, "SELECT id, status FROM events WHERE id = :id FOR SHARE", id=event_id)
+    if row is None:
+        raise not_found()
+    if row["status"] == "cancelled":
+        raise conflict("event_cancelled")
+    return row
+
+
+# ---------------------------------------------------------------- times
+
+def resolve_times(tz_name: str, start_local: str, end_local: str) -> tuple[datetime, datetime]:
+    """Local wall-clock strings in tz -> (starts_at, ends_at) in UTC. 400 on any problem."""
+    tz = zone(tz_name)
+    starts_at = local_to_utc(parse_local(start_local, "starts_at_local"), tz)
+    ends_at = local_to_utc(parse_local(end_local, "ends_at_local"), tz)
+    if ends_at <= starts_at:
+        raise validation("ends_at_local: must be after starts_at_local")
+    return starts_at, ends_at
+
+
+def merge_event(current: dict, fields: dict) -> dict:
+    """Apply a PATCH to an event row; recompute UTC times if any time input changed."""
+    merged = {f: fields.get(f, current[f]) for f in EVENT_FIELDS}
+    if _TIME_FIELDS & fields.keys():
+        merged["starts_at"], merged["ends_at"] = resolve_times(
+            merged["timezone"], merged["starts_at_local"], merged["ends_at_local"]
+        )
+    else:
+        merged["starts_at"], merged["ends_at"] = current["starts_at"], current["ends_at"]
+    return merged
+
+
+def parse_window(fields: dict) -> dict:
+    """Parse sales_start/sales_end strings present in fields (None clears)."""
+    out = {}
+    for name in ("sales_start", "sales_end"):
+        if name in fields:
+            out[name] = parse_utc(fields[name], name) if fields[name] is not None else None
+    return out
+
+
+def check_window(sales_start, sales_end) -> None:
+    if sales_start is not None and sales_end is not None and sales_end <= sales_start:
+        raise validation("sales_end: must be after sales_start")
+
+
+# ---------------------------------------------------------------- events
+
+def create_event(db: Connection, org_id, title: str, description: str, tz_name: str,
+                 start_local: str, end_local: str) -> dict:
+    starts_at, ends_at = resolve_times(tz_name, start_local, end_local)
+    row = one(
+        db,
+        "INSERT INTO events (org_id, title, description, timezone, starts_at_local,"
+        " ends_at_local, starts_at, ends_at)"
+        " VALUES (:org, :t, :d, :tz, :sl, :el, :sa, :ea)"
+        " RETURNING id",
+        org=org_id, t=title, d=description, tz=tz_name, sl=start_local, el=end_local,
+        sa=starts_at, ea=ends_at,
+    )
+    return load_event(db, org_id, row["id"])
+
+
+def update_event(db: Connection, org_id, event_id, fields: dict) -> dict:
+    _lock_event(db, event_id, exclusive=True)
+    if fields:
+        current = load_event(db, org_id, event_id)
+        merged = merge_event(current, fields)  # recomputed under the lock
+        execute(
+            db,
+            "UPDATE events SET title = :t, description = :d, timezone = :tz,"
+            " starts_at_local = :sl, ends_at_local = :el, starts_at = :sa, ends_at = :ea"
+            " WHERE id = :id",
+            t=merged["title"], d=merged["description"], tz=merged["timezone"],
+            sl=merged["starts_at_local"], el=merged["ends_at_local"],
+            sa=merged["starts_at"], ea=merged["ends_at"], id=event_id,
+        )
+    return load_event(db, org_id, event_id)
+
+
+def publish_event(db: Connection, org_id, event_id) -> dict:
+    event = _lock_event(db, event_id, exclusive=True)
+    if event["status"] == "draft":
+        has_types = scalar(db, "SELECT EXISTS (SELECT 1 FROM ticket_types WHERE event_id = :e)",
+                           e=event_id)
+        if not has_types:
+            raise conflict("no_ticket_types")
+        execute(db, "UPDATE events SET status = 'published' WHERE id = :id", id=event_id)
+    return load_event(db, org_id, event_id)
+
+
+# ---------------------------------------------------------------- ticket types
+
+def create_ticket_type(db: Connection, event: dict, name: str, price_cents: int, quantity: int,
+                       max_per_order: int, window: dict) -> dict:
+    _lock_event(db, event["id"], exclusive=False)
+    row = one(
+        db,
+        "INSERT INTO ticket_types (event_id, org_id, name, price_cents, quantity, max_per_order,"
+        " sales_start, sales_end)"
+        " VALUES (:e, :org, :n, :p, :q, :m, :ss, :se)"
+        " RETURNING id",
+        e=event["id"], org=event["org_id"], n=name, p=price_cents, q=quantity, m=max_per_order,
+        ss=window.get("sales_start"), se=window.get("sales_end"),
+    )
+    return load_ticket_type(db, event["id"], row["id"])
+
+
+def update_ticket_type(db: Connection, event_id, tt_id, fields: dict, window: dict) -> dict:
+    _lock_event(db, event_id, exclusive=False)
+    tt = inventory.lock_ticket_types(db, [tt_id]).get(str(tt_id))
+    if tt is None:
+        raise not_found()
+    sales_start = window.get("sales_start", tt["sales_start"])
+    sales_end = window.get("sales_end", tt["sales_end"])
+    check_window(sales_start, sales_end)  # re-checked against the locked row
+    if "quantity" in fields:
+        inventory.set_quantity(db, tt, fields["quantity"])
+    execute(
+        db,
+        "UPDATE ticket_types SET name = :n, price_cents = :p, max_per_order = :m,"
+        " sales_start = :ss, sales_end = :se WHERE id = :id",
+        n=fields.get("name", tt["name"]), p=fields.get("price_cents", tt["price_cents"]),
+        m=fields.get("max_per_order", tt["max_per_order"]),
+        ss=sales_start, se=sales_end, id=tt_id,
+    )
+    return load_ticket_type(db, event_id, tt_id)

@@ -218,3 +218,238 @@ def psql(sql: str, tuples_only: bool = True) -> str:
         args.append("-At")
     args += ["-c", sql]
     return docker_compose(*args, timeout=60.0)
+
+
+# --------------------------------------------------------------------------
+# P1: tenancy and catalogue helpers
+# --------------------------------------------------------------------------
+
+ORG_KEYS = {"id", "name", "slug", "created_at"}
+MEMBER_KEYS = {"user", "role"}
+EVENT_KEYS = {
+    "id", "org_id", "title", "description", "timezone", "starts_at_local",
+    "ends_at_local", "starts_at", "ends_at", "status", "cover_url", "created_at",
+}
+TICKET_TYPE_KEYS = {
+    "id", "event_id", "name", "price_cents", "quantity", "max_per_order",
+    "sales_start", "sales_end", "remaining", "created_at",
+}
+PAGE_KEYS = {"items", "next_cursor"}
+
+DEFAULT_EVENT = {
+    "title": "Launch night",
+    "description": "A test event",
+    "timezone": "America/Toronto",
+    "starts_at_local": "2027-06-01T19:00",
+    "ends_at_local": "2027-06-01T22:00",
+}
+DEFAULT_TICKET_TYPE = {"name": "General admission", "price_cents": 2500, "quantity": 100}
+
+
+def random_id() -> str:
+    """A well-formed id that no resource has."""
+    return str(uuid.uuid4())
+
+
+def assert_int(value, what: str = "value") -> int:
+    assert type(value) is int, f"{what} must be an integer, got {value!r} ({type(value).__name__})"
+    return value
+
+
+def assert_page(resp: httpx.Response) -> dict:
+    """Assert a 200 paginated body {"items": [...], "next_cursor": str|null}."""
+    assert resp.status_code == 200, f"expected 200 page, got {resp.status_code}: {resp.text[:500]}"
+    assert_json(resp)
+    body = resp.json()
+    assert isinstance(body, dict) and set(body.keys()) == PAGE_KEYS, f"bad page shape: {resp.text[:500]}"
+    assert isinstance(body["items"], list), body
+    nc = body["next_cursor"]
+    assert nc is None or (isinstance(nc, str) and nc), f"bad next_cursor: {nc!r}"
+    return body
+
+
+def assert_org_shape(org, name: str | None = None, slug: str | None = None, role: str | None = None) -> None:
+    keys = ORG_KEYS | ({"role"} if role is not None else set())
+    assert isinstance(org, dict) and set(org.keys()) == keys, f"org keys must be {keys}: {org!r}"
+    assert isinstance(org["id"], str) and org["id"], org
+    assert isinstance(org["name"], str) and isinstance(org["slug"], str), org
+    assert_ts(org["created_at"])
+    if name is not None:
+        assert org["name"] == name, org
+    if slug is not None:
+        assert org["slug"] == slug, org
+    if role is not None:
+        assert org["role"] == role, org
+
+
+def assert_member_shape(member, user_id: str | None = None, role: str | None = None) -> None:
+    assert isinstance(member, dict) and set(member.keys()) == MEMBER_KEYS, (
+        f"member keys must be {MEMBER_KEYS}: {member!r}"
+    )
+    assert_user_shape(member["user"])
+    assert member["role"] in ("owner", "staff"), member
+    if user_id is not None:
+        assert member["user"]["id"] == user_id, member
+    if role is not None:
+        assert member["role"] == role, member
+
+
+def assert_event_shape(event, org_id: str | None = None, status: str | None = None) -> None:
+    assert isinstance(event, dict) and set(event.keys()) == EVENT_KEYS, (
+        f"event keys must be {EVENT_KEYS}: {event!r}"
+    )
+    assert isinstance(event["id"], str) and event["id"], event
+    assert event["status"] in ("draft", "published", "cancelled"), event
+    for k in ("title", "description", "timezone", "starts_at_local", "ends_at_local"):
+        assert isinstance(event[k], str), f"{k}: {event!r}"
+    starts = assert_ts(event["starts_at"])
+    ends = assert_ts(event["ends_at"])
+    assert ends > starts, f"ends_at must be after starts_at: {event!r}"
+    assert_ts(event["created_at"])
+    assert event["cover_url"] is None or isinstance(event["cover_url"], str), event
+    if org_id is not None:
+        assert event["org_id"] == org_id, event
+    if status is not None:
+        assert event["status"] == status, event
+
+
+def assert_ticket_type_shape(tt, event_id: str | None = None) -> None:
+    assert isinstance(tt, dict) and set(tt.keys()) == TICKET_TYPE_KEYS, (
+        f"ticket type keys must be {TICKET_TYPE_KEYS}: {tt!r}"
+    )
+    assert isinstance(tt["id"], str) and tt["id"], tt
+    assert isinstance(tt["name"], str), tt
+    for k in ("price_cents", "quantity", "max_per_order", "remaining"):
+        assert_int(tt[k], k)
+    for k in ("sales_start", "sales_end"):
+        if tt[k] is not None:
+            assert_ts(tt[k])
+    assert_ts(tt["created_at"])
+    if event_id is not None:
+        assert tt["event_id"] == event_id, tt
+
+
+def create_org(client: httpx.Client, token: str, name: str | None = None,
+               slug: str | None = None) -> dict:
+    """POST /api/orgs and return the org object. Asserts 201."""
+    body = {"name": name or f"Org {unique_suffix(6)}", "slug": slug or unique_slug()}
+    r = client.post("/api/orgs", json=body, headers=auth(token))
+    assert r.status_code == 201, f"create org failed: {r.status_code} {r.text}"
+    return r.json()["org"]
+
+
+def add_member(client: httpx.Client, owner_token: str, org_id: str, email: str,
+               role: str = "staff") -> dict:
+    """POST /api/orgs/{id}/members and return {user, role}. Asserts 201."""
+    r = client.post(f"/api/orgs/{org_id}/members", json={"email": email, "role": role},
+                    headers=auth(owner_token))
+    assert r.status_code == 201, f"add member failed: {r.status_code} {r.text}"
+    return r.json()
+
+
+def new_member(client: httpx.Client, owner_token: str, org_id: str,
+               role: str = "staff") -> tuple[dict, str]:
+    """Register a fresh user, add them to the org, return (user, token)."""
+    user, token = register_user(client)
+    add_member(client, owner_token, org_id, user["email"], role)
+    return user, token
+
+
+def create_event(client: httpx.Client, token: str, org_id: str, **overrides) -> dict:
+    """POST /api/orgs/{id}/events and return the event object. Asserts 201."""
+    body = {**DEFAULT_EVENT, **overrides}
+    r = client.post(f"/api/orgs/{org_id}/events", json=body, headers=auth(token))
+    assert r.status_code == 201, f"create event failed: {r.status_code} {r.text}"
+    return r.json()["event"]
+
+
+def create_ticket_type(client: httpx.Client, token: str, org_id: str, event_id: str,
+                       **overrides) -> dict:
+    """POST .../ticket-types and return the ticket type object. Asserts 201."""
+    body = {**DEFAULT_TICKET_TYPE, **overrides}
+    r = client.post(f"/api/orgs/{org_id}/events/{event_id}/ticket-types", json=body,
+                    headers=auth(token))
+    assert r.status_code == 201, f"create ticket type failed: {r.status_code} {r.text}"
+    return r.json()["ticket_type"]
+
+
+def publish(client: httpx.Client, token: str, org_id: str, event_id: str) -> dict:
+    """POST .../publish and return the event object. Asserts 200."""
+    r = client.post(f"/api/orgs/{org_id}/events/{event_id}/publish", headers=auth(token))
+    assert r.status_code == 200, f"publish failed: {r.status_code} {r.text}"
+    return r.json()["event"]
+
+
+def published_event(client: httpx.Client, token: str, org_id: str,
+                    tt: dict | None = None, **event_overrides) -> tuple[dict, dict]:
+    """Create an event with one ticket type and publish it. Returns (event, ticket_type)."""
+    ev = create_event(client, token, org_id, **event_overrides)
+    t = create_ticket_type(client, token, org_id, ev["id"], **(tt or {}))
+    return publish(client, token, org_id, ev["id"]), t
+
+
+def owner_with_org(client: httpx.Client) -> tuple[dict, str, dict]:
+    """Register a user and create an org they own. Returns (user, token, org)."""
+    user, token = register_user(client)
+    return user, token, create_org(client, token)
+
+
+def walk_pages(client: httpx.Client, path: str, headers: dict | None = None,
+               params: dict | None = None, limit: int | None = None,
+               max_pages: int = 1000) -> list[dict]:
+    """Follow next_cursor until null and return every page body."""
+    pages = []
+    cursor = None
+    for _ in range(max_pages):
+        q = dict(params or {})
+        if limit is not None:
+            q["limit"] = limit
+        if cursor is not None:
+            q["cursor"] = cursor
+        body = assert_page(client.get(path, params=q, headers=headers or {}))
+        pages.append(body)
+        cursor = body["next_cursor"]
+        if cursor is None:
+            return pages
+    raise AssertionError(f"pagination of {path} did not terminate")
+
+
+def run_parallel(fn, args_list: list, workers: int | None = None, barrier: bool = True) -> list:
+    """Call fn(*args) for each args tuple in its own thread, released together.
+
+    Returns results in the same order as args_list. Exceptions propagate.
+    """
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    n = len(args_list)
+    gate = threading.Barrier(n) if barrier and n > 1 else None
+
+    def call(args):
+        if gate is not None:
+            gate.wait(timeout=60)
+        return fn(*args)
+
+    # With a barrier every call needs its own thread, or the pool deadlocks.
+    max_workers = n if gate is not None else (workers or n)
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        return list(pool.map(call, args_list))
+
+
+def map_threads(fn, items: list, workers: int = 16) -> list:
+    """Run fn(item) over items with a small thread pool (no barrier), preserving order."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        return list(pool.map(fn, items))
+
+
+def register_many(n: int, workers: int = 4) -> list[tuple[dict, str]]:
+    """Register n fresh users in parallel; returns [(user, token), ...].
+
+    Password hashing is CPU-bound on the server, so a small pool is fastest.
+    """
+    def one(_):
+        with new_client() as c:
+            return register_user(c)
+    return map_threads(one, list(range(n)), workers=workers)
