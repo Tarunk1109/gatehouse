@@ -117,3 +117,12 @@ the spec wins, then the CLAUDE.md amendments, then the plan.
 69. **No-team events are led by nobody,** so refunds on them are owner-only, and they never appear in a lead's ledger.
 70. **Team roles** can't be changed in place (there is no PATCH route): remove the member and add them again.
 71. **Depth** is stored on each team, with DB CHECKs (`depth` 1-5, root iff depth 1) and same-org composite foreign keys as backstops. `reconcile.sql` also checks `child.depth = parent.depth + 1`.
+
+## P4 edge
+- Webhook leases last 15 seconds and carry a fencing token, so a reclaimed lease cannot be completed by an older worker. HTTP is at least once; the logical event id remains stable across recovery.
+- A five-second absolute deadline covers DNS, TLS and response headers. Response bodies are never consumed. DNS cancellation abandons only the resolver thread; no request is sent after cancellation.
+- Allowlist comparison ignores case only. Unresolvable registration targets are accepted per PLAN section 5 and rejected during delivery until resolvable.
+- Multipart envelopes have 64 KiB overhead allowance; exact file-size limits are checked after bounded body streaming by the existing HTTP wrapper.
+- CSV imports reuse inventory.reserve(paid=True) without modifying inventory code. Imports lock the event before ticket types; duplicate ticket type names select the oldest exact trimmed match.
+- This P4 branch starts from P2/PA with P3 stubs. All-status CSV and all-five-trigger webhook tests intentionally require P3 and remain unmodified.
+- Plain non-lead staff receive 403 for existing in-org webhook resources; leads remain restricted to their own webhook IDs (404 for others). Resource lookup still precedes role checking.

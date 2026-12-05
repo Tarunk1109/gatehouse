@@ -138,3 +138,23 @@ def team_member(row: dict) -> dict:
 def team_membership(team_id, row: dict) -> dict:
     """Response to adding a team member."""
     return {"team_id": str(team_id), "user": user(row), "role": row["role"]}
+
+
+def webhook(row):
+    return {'id':str(row['id']), 'url':row['url'], 'events':row['event_types'], 'created_at':fmt(row['created_at'])}
+
+
+def webhook_attempt(row):
+    return {'id':str(row['id']), 'status_code':row['status_code'], 'created_at':fmt(row['created_at'])}
+
+
+def import_result(imported, errors):
+    return {'imported':imported,'errors':errors}
+
+
+def cover_result(event_id):
+    return {'cover_url':cover_url(event_id,True)}
+
+
+def attendee_csv(row):
+    return [str(row['id']),row['holder_email'],row['holder_name'],row['ticket_type_name'],row['status'],fmt(row['checked_in_at'])]

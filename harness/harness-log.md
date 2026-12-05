@@ -42,3 +42,9 @@ Append one line per event as it happens. This feeds the Harness Engineering Repo
 - Concurrency: __ parallel buyers on quantity __ sold exactly __
 - p95 latency at 50 clients: __ ms
 - Schemathesis server errors: __
+2026-12-05 P4: security review caught per-operation HTTPX timeout allowing slow headers to exceed the required 5s; replaced with an absolute DNS/network deadline.
+2026-12-05 P4: tightened allowlist matching to case-fold only (trailing dots no longer exempt another hostname).
+2026-12-05 P4: focused attendee/cover/import-race and SSRF-DNS checks passed 14 tests; all-status export test blocked by missing P3 check-in route (404). No P3 code modified.
+2026-12-05 P4: stable full-container run: 167 passed, 3 failed, 3 skipped (202.39s). Two failures stop at absent P3 check-in route; third used a pre-correction collected unit fixture (raw HMAC digest argument). Targeted corrected SSRF/pinning/deadline rerun: six passed. Existing concurrency suite passed. Tests were not weakened.
+2026-12-05 P4: fixed plain-staff webhook DELETE/deliveries priority (existing in-org resource must produce 403; other leads' webhooks remain 404).
+2026-12-05 P4: final focused security + isolated app restart run: 7 passed in 41.60s, including durable stable-id retries across restart. Full P4 gate remains pending P3 integration (all-status CSV and all-five-event triggers); branch intentionally leaves P3 stubs untouched.

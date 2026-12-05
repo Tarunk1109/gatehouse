@@ -44,7 +44,7 @@ services:
   app:
     build: .
     ports:
-      - "8080:8080"
+      - "${APP_PORT:-8080}:8080"
     environment:
       ORDER_HOLD_SECONDS: ${ORDER_HOLD_SECONDS:-600}
       WEBHOOK_RETRY_BASE_SECONDS: ${WEBHOOK_RETRY_BASE_SECONDS:-2}
