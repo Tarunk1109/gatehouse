@@ -3,9 +3,8 @@
 Note (O2): uppercase slugs are 400, not lowercased for you (DECISIONS 19).
 Note (O5): an unknown email is 404 even when `role` is also invalid (DECISIONS 21).
 Note (O7): the spec says mutual demotion "at the same moment" returns 409
-`last_owner`; each round asserts exactly one 200 and one 409 `last_owner`. If a
-round fails with a 403 for the loser, the two requests were fully serialized
-(the loser was already staff when its request was read); report it as such.
+`last_owner`; each round asserts exactly one 200 and one 409 `last_owner`.
+An org-row fence ensures both authorized requests overlap before either commits.
 Note (O8): staff adding a member with an *unknown* email is not tested; the
 spec priority (404 before 403) and the plan pipeline (body parsed after the
 role check) disagree and DECISIONS is silent.
@@ -14,11 +13,17 @@ role check) disagree and DECISIONS is silent.
 from __future__ import annotations
 
 import random
+import queue
 import string
+import subprocess
 import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
 from conftest import (
+    REPO_ROOT,
     assert_error,
     assert_json,
     assert_member_shape,
@@ -30,10 +35,12 @@ from conftest import (
     new_client,
     new_member,
     owner_with_org,
+    psql,
     random_id,
     register_many,
     register_user,
     run_parallel,
+    sql_literal,
     unique_email,
     unique_slug,
     unique_suffix,
@@ -366,6 +373,68 @@ def _warm(c, tok):
     assert c.get("/api/me", headers=auth(tok)).status_code == 200
 
 
+@contextmanager
+def _hold_org_row(org_id):
+    """Fence O7's concurrent service calls without changing membership data."""
+    process = subprocess.Popen(
+        ["docker", "compose", "exec", "-T", "db", "psql", "-U", "gatehouse",
+         "-d", "gatehouse", "-qAt", "-v", "ON_ERROR_STOP=1"],
+        cwd=REPO_ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE, text=True,
+    )
+    ready = queue.Queue()
+    try:
+        process.stdin.write(
+            "BEGIN;\nSELECT pg_backend_pid() FROM organizations"
+            f" WHERE id = {sql_literal(org_id)} FOR NO KEY UPDATE;\n"
+        )
+        process.stdin.flush()
+        reader = threading.Thread(target=lambda: ready.put(process.stdout.readline()), daemon=True)
+        reader.start()
+        line = ready.get(timeout=10).strip()
+        assert line.isdigit(), "O7: org-row fence did not acquire its lock"
+        yield int(line)
+        process.stdin.write("COMMIT;\n")
+        process.stdin.flush()
+    finally:
+        if process.poll() is None:
+            # Closing the connection also rolls back if a precondition assertion failed.
+            process.stdin.close()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=10)
+        process.stdout.close()
+        process.stderr.close()
+    assert process.returncode == 0, "O7: org-row fence transaction failed"
+
+
+def _wait_for_two_org_waiters(fence_pid, futures):
+    """Include tuple-lock waiters blocked indirectly by the first row waiter."""
+    deadline = time.monotonic() + 3.5  # Release before the application's 5s lock timeout.
+    while True:
+        count = int(psql(
+            "WITH RECURSIVE blocked(pid) AS ("
+            f" SELECT pid FROM pg_stat_activity WHERE {int(fence_pid)} = ANY(pg_blocking_pids(pid))"
+            " UNION SELECT activity.pid FROM pg_stat_activity activity JOIN blocked parent"
+            " ON parent.pid = ANY(pg_blocking_pids(activity.pid)))"
+            " SELECT count(DISTINCT activity.pid) FROM pg_stat_activity activity"
+            " JOIN blocked USING (pid) WHERE activity.wait_event_type = 'Lock'"
+            " AND activity.query ILIKE '%org%'"
+            " AND activity.query ILIKE '%FOR NO KEY UPDATE%'"
+        ).strip())
+        if count >= 2:
+            return
+        assert not any(future.done() for future in futures), (
+            "O7: a mutual demotion finished before both authorized requests reached the fence"
+        )
+        assert time.monotonic() < deadline, (
+            f"O7: expected two concurrent org-row lock waiters, observed {count}"
+        )
+        time.sleep(0.025)
+
+
 def test_last_owner_race(client):
     owner, o_tok, org = owner_with_org(client)
     oid = org["id"]
@@ -416,11 +485,15 @@ def test_last_owner_race(client):
         try:
             _warm(ca, a_tok)
             _warm(cb, b_tok)
-            res = run_parallel(
-                lambda c, tok, target: c.patch(f"/api/orgs/{rid}/members/{target}",
-                                               json={"role": "staff"}, headers=auth(tok)),
-                [(ca, a_tok, b["id"]), (cb, b_tok, a["id"])],
-            )
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                with _hold_org_row(rid) as fence_pid:
+                    futures = [
+                        pool.submit(c.patch, f"/api/orgs/{rid}/members/{target}",
+                                    json={"role": "staff"}, headers=auth(tok))
+                        for c, tok, target in [(ca, a_tok, b["id"]), (cb, b_tok, a["id"])]
+                    ]
+                    _wait_for_two_org_waiters(fence_pid, futures)
+                res = [future.result(timeout=30) for future in futures]
         finally:
             ca.close()
             cb.close()

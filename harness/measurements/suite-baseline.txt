@@ -1,0 +1,14 @@
+Baseline master 71cd8e1, existing real Compose stack, ENABLE_DOCS=1.
+
+$ BASE_URL=http://localhost:8080 .venv/bin/pytest tests -q -x
+Exit: 1
+Result: 1 failed, 93 passed in 205.15 seconds.
+Failure: tests/contract/test_orgs.py::test_last_owner_race
+
+One mutual-demotion round returned HTTP 200 and HTTP 403 rather than 200/409.
+The invariant assertion passed: exactly one owner remained.
+The HTTP client barrier does not establish that both authorization reads
+happen before the first transaction commits. The spec requires 403 for staff,
+but 409 last_owner when two initially authorized owners race.
+The final gate must verify genuinely overlapping authorized mutations without
+weakening either the last_owner or staff-permission assertions.

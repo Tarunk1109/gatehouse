@@ -1,0 +1,83 @@
+Authenticated live-resource fuzz: 46 operations; 11 excluded.
+Excludes DELETE, cancel, logout, and routes requiring unseeded ticket/webhook IDs.
+Schemathesis v4.35.0
+━━━━━━━━━━━━━━━━━━━━
+
+ ✅  Loaded specification from
+ /var/folders/tr/thssqdqn3fd65hqp1k_9_1g80000gn/T/gatehouse-fuzz-zxszrexr/opena
+ pi.json (in 0.26s)
+
+     Base URL:         http://localhost:8080
+     Specification:    Open API 3.1.0
+     Operations:       46 selected / 46 total
+
+ ✅  API capabilities:
+
+     Supports NULL byte in headers:                            ✘
+     Accepts backslash and control characters in URL paths:    ✓
+
+ ✅  Coverage (in 13.68s)
+
+     ✅ 46 passed
+
+ ✅  Fuzzing (in 14.00s)
+
+     ✅ 46 passed
+
+=================================== WARNINGS ===================================
+
+Authentication failed: 1 operation returned only 401/403 responses
+
+401 Unauthorized (1 operation):
+  - POST /api/auth/login
+
+💡 Ensure valid authentication credentials are set via `--auth` or `-H`
+
+Missing test data: 5 operations repeatedly returned 404 Not Found, preventing tests from reaching your API's core logic
+
+  - GET /api/events/{event_id}/ticket-types/{tt_id}/seats
+  - GET /api/orgs/{org_id}/teams/{team_id}/members
+  - POST /api/orgs/{org_id}/events/{event_id}/check-in
+  - POST /api/orgs/{org_id}/members
+  - POST /api/orgs/{org_id}/teams/{team_id}/members
+
+💡 Schemathesis found no operation that creates this data - create it outside the test run and supply the identifiers in your config file
+
+Schema validation mismatch: 10 operations mostly rejected generated data due to validation errors, indicating schema constraints don't match API validation
+
+  - PATCH /api/orgs/{org_id}/members/{user_id}
+  - POST /api/auth/register
+  - POST /api/events/{event_id}/orders
+  - POST /api/orders/{order_id}/pay
+  - POST /api/orgs/{org_id}/events
+  - POST /api/orgs/{org_id}/events/{event_id}/attendees/import
+  - POST /api/orgs/{org_id}/events/{event_id}/promo-codes
+  - POST /api/orgs/{org_id}/events/{event_id}/ticket-types
+  - POST /api/orgs/{org_id}/orders/{order_id}/refunds
+  - POST /api/orgs/{org_id}/webhooks
+
+💡 Check your schema constraints - API validation may be stricter than documented
+
+=================================== SUMMARY ====================================
+
+API Operations:
+  Selected: 46/46
+  Tested: 46
+
+Test Phases:
+  ⏭  Examples (disabled)
+  ✅ Coverage
+  ✅ Fuzzing
+  ⏭  Stateful (disabled)
+
+Warnings:
+  ⚠️ Authentication failed: 1 operation returned only 401/403 responses
+  ⚠️ Missing test data: 5 operations repeatedly returned 404 responses
+  ⚠️ Schema validation mismatch: 10 operations mostly rejected generated data
+
+Test cases:
+  3386 generated, 3386 passed
+
+Seed: 20261205
+
+============================= 3 warnings in 27.73s =============================

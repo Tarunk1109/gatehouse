@@ -1,5 +1,7 @@
 # Gatehouse
 
+Built by Tarun Karnati (github.com/Tarunk1109)
+
 The backend API for a multi-tenant event ticketing platform. Organizations create events and sell tickets, attendees buy them, and staff check people in at the door. There is no frontend: the API is the product. It was built in one day for the Harness Hackathon (Dec 5, 2026) against [`docs/SPEC.md`](docs/SPEC.md) and two addenda.
 
 Python 3.12, FastAPI as a thin router (handlers take the raw `Request`), SQLAlchemy Core with parameterized SQL, Postgres 16, argon2id passwords, four uvicorn workers.
@@ -69,16 +71,16 @@ The tests are black-box: they talk HTTP to the running container.
 
 ```bash
 docker compose up -d --build
-pip install -r requirements.txt pytest   # requirements.txt has the app and httpx; pytest is not pinned anywhere
+pip install -r requirements-dev.txt
 BASE_URL=http://localhost:8080 pytest tests -q -x
 docker compose exec -T db psql -U gatehouse -d gatehouse < scripts/reconcile.sql   # must print zero rows
 ```
 
-Three tests restart or recreate containers and are skipped unless `GATEHOUSE_DOCKER_TESTS=1`. The webhook receiver tests need the stack started with `WEBHOOK_ALLOWED_HOSTS=host.docker.internal`. Details: [`docs/TESTING.md`](docs/TESTING.md).
+Five tests restart or recreate containers and are skipped unless `GATEHOUSE_DOCKER_TESTS=1`. The webhook receiver tests need the stack started with `WEBHOOK_ALLOWED_HOSTS=host.docker.internal`. Set `GATEHOUSE_DOCS_ENABLED=1/0` to match the server for the direct schema checks. Details: [`docs/TESTING.md`](docs/TESTING.md).
 
 ## Test summary
 
-From the last recorded gate (the P4 and Addendum B merge, 15:51, harness log):
+Historical merge gate (P4 and Addendum B, 15:51, harness log):
 
 | | |
 |---|---|
@@ -90,12 +92,26 @@ From the last recorded gate (the P4 and Addendum B merge, 15:51, harness log):
 
 A later final review of `e0409bf` ran the suite with Docker tests enabled and recorded 287 passed and 1 failed (a test-isolation issue; it passed on its own). See [`docs/TESTING.md`](docs/TESTING.md).
 
+P5 measurements: **25,240 load requests, 0 errors; all seven p95s below 500 ms
+(worst 327.86 ms)**. Schemathesis: **6,956 generated cases passed, 0 server
+errors**, across a 57-operation run and an additional 46-operation
+authenticated run. Semgrep: **290 rules / 73 app files / 0 findings**.
+Gitleaks: **18 non-merge commits / 0 findings**. Commands, raw results and
+coverage limits: [`harness/measurements/`](harness/measurements/).
+
+Current test inventory: **250 functions in 41 files; 303 collected cases**.
+Traceability: **174/176 rules map to tests (159 exact names, 15 aliases)**;
+the remaining **2/176** map to the measured load script and gitleaks.
+Final P5 regression: **302 passed, 1 mode-specific skip in 366.81 s**, with all
+five Docker lifecycle checks enabled. The complementary disabled-docs test
+passed separately in **0.07 s**. Both databases reconcile to **zero rows**.
+
 ## Known limitations
 
-- **Hardening was not run.** P5 (Schemathesis, Semgrep, gitleaks, load test) and P6 have no recorded result. The p95 latency target is not measured.
-- **Open review findings.** The final Codex review of `e0409bf` lists 6 medium and 5 low findings, all open at the time of writing (none critical or high). Examples: `max_per_order` is not rechecked under the ticket-type lock, `scripts/reconcile.sql` multiplies in `integer` and would overflow on a 2.2-billion-cent order, and some input caps on promo codes and CSV fields are tighter than Addendum B allows. See [`harness/review-findings.md`](harness/review-findings.md) and [`HARNESS.md`](HARNESS.md#final-review-of-e0409bf).
+- **Local performance scope.** At 50 clients for 60 seconds, all seven route p95s were under 500 ms (worst: order creation, 327.86 ms; 25,240 requests, zero errors). This is a local mixed workload, not a production capacity guarantee. Raw results: [`harness/measurements/load.json`](harness/measurements/load.json).
+- **Review history.** The 6 medium and 5 low findings from the review of `e0409bf` were subsequently resolved by the documentation and final review-fix commits. No critical or high findings were recorded. See [`harness/review-findings.md`](harness/review-findings.md).
 - A `GET` on an order can show `pending` for up to about a second after its hold expires, until the sweeper runs (decision 49).
 - Webhook secrets are stored in plaintext, because HMAC signing needs them. Delivery is at least once, with no ordering guarantee. A webhook host that does not resolve at registration is accepted, and rejected at delivery until it resolves.
 - Pagination cursors are signed with a generated secret, so they stop working after `docker compose down -v`.
-- P4 and PB4 were built and reviewed by the same model (Codex), and the Claude `security-reviewer` subagent has no recorded run.
+- P4 and PB4 were built and reviewed by the same model (Codex). P5 added a separate read-only `security-reviewer` pass over the measurement/schema changes (0 new findings); this does not retroactively establish cross-model review of the original build.
 - `docs/plans/pb4-draft/` is untracked scratch left from the PB4 draft and is not part of the documentation.

@@ -1,0 +1,13 @@
+Baseline: master 71cd8e1; ENABLE_DOCS=1; Schemathesis 4.35.0.
+
+$ uvx --python 3.12 schemathesis run http://localhost:8080/openapi.json --checks not_a_server_error
+Exit: 2
+Schema Loading Error: HTTP 404 Not Found.
+
+$ uvx --python 3.12 schemathesis run http://localhost:8080/api/openapi.json --checks not_a_server_error
+Exit: 2
+OpenAPI 3.1.0; Operations: 0 selected / 0 total.
+No test cases were generated. The schema defines no API operations.
+
+Neither invocation is a passing fuzz run. The docs-only schema must be repaired
+before reporting server-error measurements.

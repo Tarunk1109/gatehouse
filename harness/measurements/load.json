@@ -1,0 +1,151 @@
+{
+  "metadata": {
+    "clients": 50,
+    "admission_window_seconds": 60.0,
+    "warmup_seconds": 5,
+    "timeout_seconds": 30,
+    "list_limit": "server_default",
+    "percentile_method": "nearest_rank",
+    "p95_threshold_ms": 500,
+    "route_mix": "global round robin, equal admissions (+/- 1)",
+    "latency_scope": "request through full response read and JSON validation; includes failures",
+    "load_model": "closed loop; one in-flight request per persistent client",
+    "writes": "positive-price quantity-1 pending orders, unique idempotency keys; not paid",
+    "seed_counts": {
+      "events": 100,
+      "paid_orders": 5000,
+      "tickets": 10000,
+      "ledger_entries": 5000
+    },
+    "preflight_passed": true,
+    "started_at": "2026-12-05T21:52:39Z",
+    "admitted_requests": 25240,
+    "completed_requests": 25240,
+    "elapsed_including_drain_seconds": 60.10341254201194,
+    "drain_seconds": 0.10334883400355466,
+    "requests_per_admission_second": 420.6666666666667
+  },
+  "routes": {
+    "public_event_list": {
+      "count": 3606,
+      "status_counts": {
+        "200": 3606
+      },
+      "errors": {},
+      "elapsed_ms": {
+        "p50": 85.75695799663663,
+        "p95": 161.06695900089107,
+        "p99": 225.76641700288747,
+        "max": 393.36858299793676
+      },
+      "route": "GET /api/events",
+      "cursor_requests": 1788
+    },
+    "public_event_detail": {
+      "count": 3606,
+      "status_counts": {
+        "200": 3606
+      },
+      "errors": {},
+      "elapsed_ms": {
+        "p50": 88.61208299640566,
+        "p95": 171.59675000584684,
+        "p99": 223.90041701146401,
+        "max": 327.690749996691
+      },
+      "route": "GET /api/events/{eventId}",
+      "cursor_requests": 0
+    },
+    "order_detail": {
+      "count": 3606,
+      "status_counts": {
+        "200": 3606
+      },
+      "errors": {},
+      "elapsed_ms": {
+        "p50": 101.90724999119993,
+        "p95": 218.6892089957837,
+        "p99": 290.3046249994077,
+        "max": 439.0129999956116
+      },
+      "route": "GET /api/orders/{orderId}",
+      "cursor_requests": 0
+    },
+    "org_order_list": {
+      "count": 3606,
+      "status_counts": {
+        "200": 3606
+      },
+      "errors": {},
+      "elapsed_ms": {
+        "p50": 103.12470901408233,
+        "p95": 208.54679099284112,
+        "p99": 284.63116599596106,
+        "max": 477.113165994524
+      },
+      "route": "GET /api/orgs/{orgId}/orders",
+      "cursor_requests": 3556
+    },
+    "attendee_list": {
+      "count": 3606,
+      "status_counts": {
+        "200": 3606
+      },
+      "errors": {},
+      "elapsed_ms": {
+        "p50": 99.05229099967983,
+        "p95": 199.24479200562928,
+        "p99": 275.0910839968128,
+        "max": 545.4302090074634
+      },
+      "route": "GET /api/orgs/{orgId}/events/{eventId}/attendees",
+      "cursor_requests": 864
+    },
+    "ledger": {
+      "count": 3605,
+      "status_counts": {
+        "200": 3605
+      },
+      "errors": {},
+      "elapsed_ms": {
+        "p50": 113.48808300681412,
+        "p95": 220.10424999461975,
+        "p99": 296.373457997106,
+        "max": 467.83083300397266
+      },
+      "route": "GET /api/orgs/{orgId}/ledger",
+      "cursor_requests": 3546
+    },
+    "order_creation": {
+      "count": 3605,
+      "status_counts": {
+        "201": 3605
+      },
+      "errors": {},
+      "elapsed_ms": {
+        "p50": 145.5337499937741,
+        "p95": 327.8552080009831,
+        "p99": 426.98466700676363,
+        "max": 633.398167003179
+      },
+      "route": "POST /api/events/{eventId}/orders",
+      "cursor_requests": 0
+    }
+  },
+  "passed": true,
+  "aggregate": {
+    "count": 25240,
+    "status_counts": {
+      "200": 21635,
+      "201": 3605
+    },
+    "errors": {},
+    "elapsed_ms": {
+      "p50": 102.9723749961704,
+      "p95": 232.8037090046564,
+      "p99": 325.26704198971856,
+      "max": 633.398167003179
+    }
+  },
+  "failed_routes": []
+}

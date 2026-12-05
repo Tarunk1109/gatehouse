@@ -1,10 +1,16 @@
-# Final review of master e0409bf
+# Gatehouse review findings
 
-## Open findings, in repair order
+## P5 measurements (resolved)
+
+[medium] app/main.py:71 With ENABLE_DOCS=1 the requested /openapi.json is 404, while /api/openapi.json has zero operations because all raw handlers are excluded from FastAPI's generated schema; Schemathesis exits 2 without testing the API -> Expose both opt-in schema URLs with the fixed route list, existing input models and explicit metadata, without attaching validation to handlers (status: fixed by codex)
+[low] app/openapi.py:94 The initial P5 schema marked Idempotency-Key optional on order creation and refunds, contrary to SPEC and the independent docs-schema test -> Mark the header required in OpenAPI metadata only; retain handler-owned validation and error precedence (status: fixed by codex)
+[low] tests/contract/test_orgs.py:419 A client-side mutual-demotion barrier can permit one owner to commit before the other authorizes, yielding a spec-correct sequential staff 403 and a flaky expected-409 failure -> Fence the org row, observe two authorized lock waiters, then release; retain exact 200/409 last_owner and sole-owner assertions (status: fixed by codex)
+
+## Final review of master e0409bf (resolved; original repair order)
 
 [medium] app/orders/service.py:287  On a disposable published type with quantity 4, price 100 and max_per_order 2, hold an uncommitted catalog update setting price 200 and max_per_order 1. Submit a two-unit checkout and commit the edit when checkout waits on the type lock. Observed HTTP 201 for 400 cents. Before the edit, the valid total was 200 cents. After the edit, the required response is 400 max_per_order_exceeded. Checkout used the old limit and the new price in the same order.  ->  Validate max_per_order again from the locked ticket-type rows before pricing or reserving.   (status: fixed by opus (cursor))
 [medium] scripts/reconcile.sql:132  A pending order of 22 units at 100,000,000 cents each has a valid bigint total of 2,200,000,000. In a rolled-back SQL fixture matching that order, running reconcile.sql with ON_ERROR_STOP returned exit 3 and “integer out of range” instead of zero rows. The integer multiplication overflows before SUM widens its result, disabling the entire audit.  ->  Cast quantity to bigint before each of the four multiplications.   (status: fixed by opus (cursor))
-[medium] docs/SPEC.md:24  Run `git ls-files README.md HARNESS.md` on this revision. It returns no paths. The submission requires both an architecture/test/limitations README and a harness report with artifact locations.  ->  Add both root documents before submission.   (status: open)
+[medium] docs/SPEC.md:24  Run `git ls-files README.md HARNESS.md` on this revision. It returns no paths. The submission requires both an architecture/test/limitations README and a harness report with artifact locations.  ->  Add both root documents before submission.   (status: fixed by codex)
 [medium] app/attendees/routes.py:50  POST a valid UTF-8 CSV with header email,name,ticket_type and two GA rows, one valid and one with a 131,073-character ASCII name. Under 1 MiB and only two records, it returned 400 validation_error. The same test with 201 characters returned the required 200, imported=1 and errors[0].row=2. Python's CSV field limit aborts the whole file before row validation.  ->  Configure the CSV parser to accept fields up to the file-size cap, then validate each row.   (status: fixed by opus (cursor))
 [medium] app/events/routes.py:43  As owner, POST an event with valid title and local times, timezone Invalid/Zone and a fresh nonexistent team UUID. Observed 400 validation_error. Addendum A requires 404 for an unknown team and SPEC gives 404 priority over 400. Decision 86 and the existing regression choose a different priority for body references.  ->  After decoding the body, resolve referenced team and permissions before timezone/date semantics on create and PATCH, and align the conflicting decision.   (status: fixed by opus (cursor))
 [medium] app/promos/schemas.py:22  Create 101 distinct ticket types on one event, then POST a valid percent promo with all 101 IDs. Observed 400 validation_error. B allows a list of this event's ticket types with no 100-type cap.  ->  Accept the list within the request body cap, retaining membership validation.   (status: fixed by opus (cursor))
@@ -33,7 +39,7 @@
 - The suite covered contract wrappers/types, authentication, scoped IDs and roles, transfer code visibility, logout, rate limiting, webhook payload and CSV privacy, upload signatures, malformed JSON/body cases and the specified SSRF rejection matrix. DNS rebinding, IP pinning and deadlines used the repository's controlled tests. No unauthorized access or application 500 was observed in those checks. Post-restart app logs passed the error and generated-secret scan. Container recreation limits the retrospective log window. This is sampled coverage, not an independent exhaustive matrix of every field and role on every route.
 - Severities rank repair priority. Contract, test harness and documentation defects do not automatically incur the security rubric's deductions.
 
-**Open counts** — critical 0, high 0, medium 6, low 5. Six historical findings above are already marked fixed and excluded.
+**Historical open counts at `e0409bf`** — critical 0, high 0, medium 6, low 5. The final review-fix gate (`8e146ae`) closed ten, and the documentation commit (`45cb906`) supplied README/HARNESS. Current open counts: critical 0, high 0, medium 0, low 0.
 
 **Top five to fix first**
 

@@ -1,6 +1,6 @@
 # Gatehouse testing
 
-Numbers on this page come from `tests/`, the traceability matrix in [`PLAN.md`](PLAN.md) section 8, `scripts/reconcile.sql` and the gate entries in [`../harness/harness-log.md`](../harness/harness-log.md). Anything without a recorded source is marked "not measured".
+Numbers on this page come from `tests/`, the traceability matrix in [`PLAN.md`](PLAN.md) section 8, `scripts/reconcile.sql`, the gate entries in [`../harness/harness-log.md`](../harness/harness-log.md) and the raw [`P5 measurements`](../harness/measurements/).
 
 ## Strategy
 
@@ -23,33 +23,34 @@ docker compose logs app                                       # scan for errors 
 ```
 
 - `pytest.ini` sets `testpaths = tests` and `pythonpath = tests` (so `conftest` helpers import directly).
-- The host needs `pytest` and the app's Python dependencies. `requirements.txt` pins `httpx` and the app image's dependencies, but not `pytest`; there is no separate test requirements file. A few security tests (`tests/security/test_p4_ssrf_dns.py`) import `app.*` modules directly, so run pytest from the repo root with those dependencies installed.
-- Three tests are marked `docker` and skipped unless `GATEHOUSE_DOCKER_TESTS=1` (they restart or recreate containers): `test_restart_persists`, `test_env_override` (`tests/contract/test_runtime.py`) and `test_exactly_once_restart` (`tests/contract/test_p4_webhooks.py`).
+- Install the host dependencies with `pip install -r requirements-dev.txt` (Python 3.12). It includes the pinned app dependencies, pytest 8.3.4 and httpx 0.28.1. A few security tests (`tests/security/test_p4_ssrf_dns.py`) import `app.*` modules directly, so run pytest from the repo root.
+- Five tests are marked `docker` and skipped unless `GATEHOUSE_DOCKER_TESTS=1` (they restart or recreate containers): `test_restart_persists`, `test_env_override`, `test_env_override_restores_running_config` (`tests/contract/test_runtime.py`), `test_exactly_once_restart` (`tests/contract/test_p4_webhooks.py`) and `test_docs_schema_opt_in_lifecycle` (`tests/contract/test_docs_schema.py`).
 - Some tests touch the database through `docker compose exec -T db psql` (helper `psql()` in `tests/conftest.py`), so those need Docker available on the host.
 - The webhook receiver tests need the container started with `WEBHOOK_ALLOWED_HOSTS=host.docker.internal`, as the merge gate did. Compose also exposes `ORDER_HOLD_SECONDS`, `WEBHOOK_RETRY_BASE_SECONDS` and `APP_PORT` through `${VAR:-default}`.
 
 ## What is in the suite
 
-Counted from the files (`def test_` functions) on `master` at commit `e0409bf`:
+Counted from the files (`def test_` functions) in the final P5 worktree:
 
 | Folder | Files | Test functions | Content |
 |---|---|---|---|
-| `tests/contract/` | 19 | 180 | Spec rules by area: auth, orgs, events, orders, refunds, ledger, waitlist, check-in, teams, fees and tax, promo codes, transfers, seats, P4 webhooks, attendees and covers, pagination, runtime |
-| `tests/security/` | 11 | 40 | Tenancy and priority matrices, team visibility, SSRF, log privacy, P0 review regressions, token handling |
-| `tests/concurrency/` | 7 | 15 | Races on orders, refunds, waitlist, teams, promo codes, transfers, seats, imports |
-| **Total** | **37** | **235** | |
+| `tests/contract/` | 21 | 191 | Spec rules by area: auth, orgs, events, orders, refunds, ledger, waitlist, check-in, teams, fees and tax, promo codes, transfers, seats, P4 webhooks, attendees and covers, pagination, runtime, opt-in OpenAPI |
+| `tests/security/` | 12 | 43 | Tenancy and priority matrices, team visibility, SSRF, log privacy, P0 review regressions, token handling, authenticated malformed input, PAN persistence and real-secret checks |
+| `tests/concurrency/` | 8 | 16 | Races on orders, refunds, waitlist, teams, promo codes, transfers, seats, imports, locked checkout-limit regression |
+| **Total** | **41** | **250** | |
 
-The last full run collected more cases than functions (285) because several tests are parametrized (pagination variants, release modes, seat price modes, URL lists).
+The final P5 collection contains **303 cases**, more than the function count because several tests are parametrized (pagination variants, release modes, seat price modes, URL lists). The two direct docs checks select enabled/disabled mode with `GATEHOUSE_DOCS_ENABLED=1/0`; the Docker lifecycle case verifies both modes.
 
 ### Last recorded gates
 
 | Gate | Result | Source |
 |---|---|---|
+| P5 final measurements | **302 passed, 1 docs-mode-only skip, 366.81 s**, all 5 Docker lifecycle checks enabled; complementary disabled-docs check **1 passed in 0.07 s**; both DBs reconcile **zero rows**; gate logs **14 lines, no errors or known secrets** | `harness/measurements/suite-final.txt`, final P5 harness entry |
 | Merge of P4 and Addendum B (`ef79ba6`, 15:52) | **285 passed, 3 Docker-only skipped, 225.80 s**; `reconcile.sql` zero rows; app logs 25 lines, no errors, 500s or secrets | harness log, merge gate |
 | PB4 (`7a14e40`, 15:40) | 223 passed, 2 skipped, 130.27 s | harness log |
 | P4 branch integration (`c083df4`, 14:38) | 206 passed, 3 skipped, 277.27 s; the 3 Docker tests passed separately in 50.42 s (209 total) | harness log |
 
-The three Docker tests were last recorded as passing on the P4 branch before the merge. The final Codex review of `e0409bf` records a full run with Docker tests enabled on the merged `master`: **287 passed, 1 failed in 272.99 s** (the 1 is a test-isolation problem, not an app failure: `test_env_override` leaves an empty webhook allowlist that breaks a later webhook test; it passed alone). That record is in the working-tree copy of `harness/review-findings.md`. Per-phase counts are in [`../HARNESS.md`](../HARNESS.md#gate-table).
+Historically, the final Codex review of `e0409bf` recorded **287 passed, 1 failed in 272.99 s** with Docker enabled (the env-override test left an empty webhook allowlist, breaking a later receiver test). The final review-fix gate resolved that configuration isolation; P5 ran all five current Docker cases successfully. The P5 suite's only skip is the direct disabled-mode check on a docs-enabled target, covered by the separate run above and by the lifecycle test. Per-phase counts are in [`../HARNESS.md`](../HARNESS.md#gate-table).
 
 ## Concurrency tests and what each proves
 
@@ -149,14 +150,65 @@ The matrix in `docs/PLAN.md` section 8 (plus the P4 + B integration table) has *
 | PB4 Reserved seats | 9 | ST1 to ST9 | |
 | P4 + B integration | 4 | MB1 to MB4 | transfer webhooks, seated CSV, attendees, export |
 | Cross-phase | 3 | R5, R6, R9 | priority, cross-tenant, pagination, applied to every route group added |
-| P5 Hardening | 5 | R10, D18, N1, N2, N3 | not built (below) |
+| P5 Hardening | 5 | R10, D18, N1, N2, N3 | 3 named regressions plus real load/fuzz/scanner evidence |
 | **Total** | **176** | | |
 
 Row-to-test linkage, checked by matching the matrix's test names against the `def test_` names in `tests/`:
 
-- **156 of 176** rows name a test that exists with exactly that function name.
+- **159 of 176** rows name tests that exist with exactly the planned function names.
 - **15 P4 rows** are covered by differently named tests written on the P4 branch: C4 and C5 (`test_import_valid_and_attendee_search`), C10 and C12 (`test_cover_sniff_serve_replace`), C11 (`test_cover_limit_and_draft_private`), H2 to H4 (`test_payload_signature_and_deliveries_list`), H5 (`test_async_delivery_timeout`), H6 (`test_retry_schedule_no_redirects`), H8 and H9 (`test_url_scheme_ssrf_matrix`, plus the `test_ssrf_*` security tests), H10 (`test_allowed_hosts_exact_case_insensitive`), TA21 and TA22 (`test_lead_webhooks_crud_and_filtering`).
-- **5 P5 rows have no test:** R10 (`test_fuzz_no_500`), D18 (`test_card_not_persisted`), N1 (`scripts/load.py`, which does not exist), N2 (`test_no_secrets_in_logs`) and N3 (gitleaks). The harness log shows P5 was not run. Partial coverage exists elsewhere (`test_webhook_query_token_absent_from_logs`, `test_errors_do_not_echo_input`, `test_no_hardcoded_db_credentials`), but those rows are not closed.
+- **All 5 P5 rows now have evidence:** R10 (`test_fuzz_no_500`, plus Schemathesis), D18 (`test_card_not_persisted`) and N2 (`test_no_secrets_in_logs`) are in `tests/security/test_p5_hardening.py`; N1 is `scripts/load.py` with recorded samples and N3 is the real gitleaks scan. Thus **174 rows map to tests (159 exact + 15 aliases), 2 to tools, 0 uncovered rows**. This is traceability, not exhaustive path/branch coverage.
 - R5, R6 and R9 are applied as matrices over each route group: teams (7 routes), P3 (6 routes), promo (3), transfers (2), seat map (1), through `test_error_priority_matrix*`, `test_cross_tenant_404_matrix*` and the `test_pagination_*` family.
 
-Matrix rows are "rules covered", not "assertions": a row can be covered by one test with many assertions. Final harness numbers (rules with a test, p95 latency at 50 clients, Schemathesis server errors) are **not measured**; the log's "Final numbers" section is unfilled.
+Matrix rows are "rules covered", not "assertions": a row can be covered by one test with many assertions.
+
+## P5 load measurement
+
+The API-seeded org has exactly **100 events, 10,000 tickets and 5,000 payment
+ledger entries** (5,000 paid two-ticket orders). API page walks and independent
+database counts verified those counts. The 50-client, 60-second mixed run
+completed **25,240 requests at 420.67 requests/s, with zero errors**. Each client
+has one in-flight request, all seven routes receive equal admissions, lists use
+the default limit 50 and follow cursors, and order writes use new idempotency
+keys. A five-second warmup is excluded; percentiles include response parsing.
+
+Per-route p95 (milliseconds):
+- Public event list: **161.07** (3,606 requests).
+- Public event detail: **171.60** (3,606).
+- Order detail: **218.69** (3,606).
+- Org order list: **208.55** (3,606).
+- Attendee list: **199.24** (3,606).
+- Ledger: **220.10** (3,605).
+- Order creation: **327.86** (3,605).
+
+All seven pass the 500 ms p95 target. The aggregate p95 is **232.80 ms**; the
+maximum individual request was 633.40 ms, which is not the p95 criterion.
+No index or query changes were made. See [`load.json`](../harness/measurements/load.json)
+for p50/p95/p99/max, status and cursor counts, and
+[`measurement instructions`](../harness/measurements/README.md) for reproduction
+and machine resources.
+
+## P5 fuzz and scans
+
+With `ENABLE_DOCS=1`, Schemathesis 4.35.0 tested all **57 operations**:
+**3,570 generated cases passed in 23.40 s; zero server errors**. An additional
+run using a fresh owner, live parent-scoped IDs and bearer auth passed
+**3,386 cases across 46 operations in 27.73 s**, again with **zero server errors**.
+The first run's auth/missing-data warnings and the second run's 11 exclusions
+and remaining validation/missing-data warnings are preserved in
+[`fuzz-final.txt`](../harness/measurements/fuzz-final.txt) and
+[`fuzz-authenticated-final.txt`](../harness/measurements/fuzz-authenticated-final.txt).
+This is **6,956 generated cases**, not exhaustive stateful coverage. Earlier
+successful runs are retained separately; the final reruns followed a docs
+regression fix marking the required Idempotency-Key header correctly.
+
+The initial root schema URL returned 404 and the API-prefixed schema contained
+zero operations. The repair exposes `/openapi.json` and `/api/openapi.json`
+only with `ENABLE_DOCS=1`, describing the existing input models without adding
+FastAPI body/path validation or changing handler behavior. Both schema routes
+remain disabled by default.
+
+Semgrep **1.188.0** ran **290 applicable rules on 73 app files**: **0 findings,
+0 errors**. Gitleaks **8.30.1** scanned **18 non-merge commits across all
+available refs**: **0 findings**. Both exited 0; raw reports and scanner limits
+are in [`harness/measurements/`](../harness/measurements/).

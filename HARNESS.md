@@ -1,8 +1,55 @@
 # Gatehouse harness report
 
-How Gatehouse was built with coding agents on Saturday, December 5, 2026: who did what, which guides and sensors kept the agents on the spec, how long each phase took, what went wrong, and how to reuse the setup. Everything here comes from the git log, [`harness/harness-log.md`](harness/harness-log.md), [`harness/review-findings.md`](harness/review-findings.md), [`DECISIONS.md`](DECISIONS.md), the test files and the files named below. Where the repo has no record, this report says "not measured" or "not recorded".
+Built by Tarun Karnati (github.com/Tarunk1109)
 
-State described: `master` at commit `e0409bf` (15:53, EST, "merge: log P4 + Addendum B gate"). The hardening (P5) and ship (P6) rows of the harness log are empty at that point.
+How Gatehouse was built with coding agents on Saturday, December 5, 2026: who did what, which guides and sensors kept the agents on the spec, how long each phase took, what went wrong, and how to reuse the setup. Everything here comes from the git log, [`harness/harness-log.md`](harness/harness-log.md), [`harness/review-findings.md`](harness/review-findings.md), [`DECISIONS.md`](DECISIONS.md), the test files and the files named below. Missing historical telemetry is identified explicitly; current P5 measurements are linked below.
+
+The build history below describes `master` through `e0409bf` (15:53 EST).
+The final review-fix gate is recorded at `8e146ae`; P5 was subsequently measured
+on `master` starting from `71cd8e1`. P6 remains a separate ship gate.
+
+## Final P5 measurements
+
+The HTTP seed and independent database counts confirmed **100 events, 10,000
+tickets and 5,000 ledger entries** in one org. Fifty concurrent clients for
+60 seconds completed **25,240 requests, zero errors, 420.67 requests/s**.
+Per-route p95 in milliseconds: public event list **161.07**, public detail
+**171.60**, order detail **218.69**, org orders **208.55**, attendees **199.24**,
+ledger **220.10**, order creation **327.86**. Every route is below 500 ms;
+no index or query changes were needed. Lists used their default limit, clients
+followed cursors and order creation used fresh keys and positive prices.
+
+Schemathesis 4.35.0: **3,570/3,570 cases passed across 57 operations**, plus
+**3,386/3,386 across 46 operations with a real token and live resource IDs**;
+**0 server errors**. The first run initially failed to load a usable schema:
+root URL 404, existing API-prefixed schema zero operations. A docs-only repair
+exposes both schema URLs only under `ENABLE_DOCS=1`, without attaching FastAPI
+validation to handlers. The unauthenticated run warns about 50 auth-gated and
+3 missing-data operations; the authenticated run excludes 11 destructive or
+unseeded-ID operations and still has 5 missing-data warnings. Neither is
+claimed as exhaustive service-state fuzz coverage.
+
+Semgrep 1.188.0: **290 rules, 73 app files, 0 findings, 0 errors**.
+Gitleaks 8.30.1: **18 non-merge commits across all available refs, 0 findings**.
+The P5 read-only `security-reviewer` pass found **0 new findings and 0
+high/critical blockers** in the measurement scripts, schema gating and new
+tests. It notes that malformed-input tests cover five authenticated routes
+and PAN persistence checks cover related payment rows, not every possible
+endpoint or storage location. No cross-model independence is claimed.
+The initial full-suite run stopped after **93 passed, 1 failed, 205.15 s** on
+an owner-race test whose client barrier did not guarantee overlapping
+authorization. Its replacement adds a database lock fence and retains exact
+200/409 and sole-owner assertions; it does not change application permissions.
+Raw evidence, commands and scope: [`harness/measurements/`](harness/measurements/).
+
+Final regression gate completed **17:06 EST**: **302 passed, 1 mode-specific
+skip in 366.81 s** on an isolated fresh Compose project, including all **5
+Docker lifecycle tests**. The complementary disabled-docs test passed in
+**0.07 s**; both databases reconcile to **zero rows**. Current inventory:
+**250 test functions / 41 files / 303 cases**; traceability **159 exact + 15
+alias test links + 2 tool rows = 176/176 mapped rules**. The main stack was
+restored to docs-disabled mode. The gate's post-recreation logs had **14 lines,
+0 errors, 0 known-secret matches**.
 
 ## Contents
 
@@ -158,15 +205,15 @@ Commits, in order:
 | PB3 Transfers | 15:15 | 187 passed, 2 skipped | 0 rows | 11 new tests |
 | PB4 Reserved seats | 15:40 | 223 passed, 2 skipped, 130.27 s | 0 rows | Built by Codex; 36 new cases |
 | P4 + Addendum B merge | 15:51 | **285 passed, 3 skipped, 225.80 s** | 0 rows | 9 new regressions; 25 log lines, no errors or secrets |
-| P5 Hardening | not run | not measured | not measured | Row is empty in the log |
-| P6 Ship | not run | not measured | not measured | Row is empty in the log |
+| P5 Hardening | 17:06 | 302 passed, 1 mode-specific skip, 366.81 s; complementary disabled-docs case passed separately | 0 rows on both DBs | 6,956 fuzz cases / 0 server errors; 25,240 load requests / 0 errors; worst route p95 327.86 ms; both scans 0 findings |
+| P6 Ship | separate gate | Outside this measurement task | Outside this measurement task | P5 results do not assert a P6 ship gate |
 
 ## How each addendum was handled
 
 | Addendum | Arrived | Plan file | Slices | Minutes | Tests added |
 |---|---|---|---|---|---|
 | A: Teams | 12:58, during the P2 gate run | `docs/plans/PA.md`; approved by the human with no changes (plan 13:00 to 13:15, build 13:20 to 13:35) | One phase, PA | 42 (arrival to gate at 13:40) | 25 (13 contract, 6 visibility and security including the R5 and R6 team matrices, 3 concurrency, 3 pagination) |
-| B: Promo codes, transfers, seats, fees | During P3; exact time not recorded | `docs/plans/PB.md`; approved with 2 changes (14:00 to 14:26 plan) | Four: PB1 fees and tax (gate 14:43), PB2 promo codes (15:00), PB3 transfers (15:15), PB4 reserved seats (15:40, Codex), then the P4 merge items (15:52) | Not measured from arrival. From plan start (14:00): 100 to the last slice gate, 112 to the merge gate | 70 (FT1 to FT9, PC1 to PC9, TR1 to TR8, ST1 to ST9 with their matrices), plus 9 merge regressions |
+| B: Promo codes, transfers, seats, fees | During P3; exact time not recorded | `docs/plans/PB.md`; approved with 2 changes (14:00 to 14:26 plan) | Four: PB1 fees and tax (gate 14:43), PB2 promo codes (15:00), PB3 transfers (15:15), PB4 reserved seats (15:40, Codex), then the P4 merge items (15:52) | From plan start (14:00): 100 minutes to the last slice gate, 112 to the merge gate. Arrival-to-gate duration is unavailable because the arrival timestamp was not recorded. | 70 (FT1 to FT9, PC1 to PC9, TR1 to TR8, ST1 to ST9 with their matrices), plus 9 merge regressions |
 
 For both, the procedure was: finish the current gate first, save the addendum as `docs/addenda/<letter>.md`, write the plan, log plan-versus-spec conflicts in `DECISIONS.md` (P-5 to P-7 for A, P-9 and P-10 for B), add matrix rows and a contract section to `docs/PLAN.md` (section 11 for A, section 12 for B), then build, gate and commit. B was sliced so a finished slice stayed safe if time ran out (P-9). The workflow is written down in the `addendum-intake` skill.
 
@@ -216,6 +263,9 @@ That is 5 medium and 1 low, none critical or high, so no `review:`-prefixed regr
 
 ### Final review of `e0409bf`
 
+This is the historical review state. All eleven findings below were subsequently
+resolved by `45cb906` (documentation) and `8e146ae` (the ten remaining fixes).
+
 Recorded in the working-tree copy of `harness/review-findings.md` at the time of writing: **0 critical, 0 high, 6 medium, 5 low, all open.** Its verification notes record a clean-volume rebuild healthy, and a full run with Docker tests enabled of **287 passed and 1 failed in 272.99 s**; the failure is a test-isolation problem (the env-override test leaves the app with an empty webhook allowlist, so a later webhook test fails at registration) and passed when run separately. Its own top five, in repair order:
 
 1. Recheck `max_per_order` from the locked ticket-type rows in `app/orders/service.py` (medium): a concurrent catalog edit can mix the old limit with the new price.
@@ -230,7 +280,7 @@ Limits of the cross-model review as run:
 
 - It was cross-model for P0 to P3 and the PB slices built by Claude (reviewer and builder were different models).
 - It was **not** cross-model for P4 and PB4: Codex built those phases, and the reviews the log attributes to Codex there (the PB4 label aliasing and the HTTPX log leak at the merge) were by the same model.
-- The Claude `security-reviewer` subagent has no recorded run; the human skipped it after PB4 to avoid a duplicate review.
+- The Claude `security-reviewer` subagent had no recorded run during the original build; the human skipped it after PB4 to avoid a duplicate review. P5 later added a bounded read-only `security-reviewer` pass, recorded above, without claiming cross-model review of P4/PB4.
 
 ## Human overrides
 
@@ -250,7 +300,7 @@ One case went the other way: the P3 instruction listed `invalid_order_state` bef
 
 ## Token and budget management
 
-Token counts and spend per agent, per phase or in total are **not measured**: the repo records no usage figures. What the repo does show about managing effort and context:
+Token counts and spend per agent, per phase or in total are **unavailable**: the repo records no usage figures, and endpoint benchmarks cannot reconstruct historical billing. What the repo does show about managing effort and context:
 
 - **Plan files as hand-off.** `docs/plans/PA.md` and `PB.md` carry context between sessions and between builders; Codex built PB4 from `PB.md`.
 - **Append-only logs as memory.** `harness/harness-log.md` and `DECISIONS.md` hold results and judgment calls outside any chat context.
@@ -273,7 +323,7 @@ Each lesson is tied to evidence in the log or the code.
 6. **Same-model review is weaker.** For P4 and PB4 the builder and reviewer were both Codex, and the Claude security-reviewer was skipped. The review still caught two real bugs, but it was not independent.
 7. **P4 and PB4 tests were not blind.** The log records a test-writer run for P3 but not for P4 or PB4; their tests came with the Codex-built code.
 8. **Own the oracle's bugs too.** `reconcile.sql` had its own SQL bug (14:40). A checker needs a run on clean data before it is trusted.
-9. **The addenda used the hardening time.** PLAN scheduled P5 for 15:35 to 16:35. At the last commit the P5 and P6 rows were still empty, so load, fuzz, Semgrep and gitleaks results are **not measured**.
+9. **The addenda used the original hardening slot.** PLAN scheduled P5 for 15:35 to 16:35. At `e0409bf` the P5 and P6 rows were still empty. The later P5 run completed 25,240 load requests (worst p95 327.86 ms), 6,956 fuzz cases with zero server errors, and both scans with zero findings.
 10. **Skills written afterwards only describe.** The three skills were written after the work. They are a checklist for the next build, not evidence that they improved this one.
 
 ## How to reuse this harness

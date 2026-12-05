@@ -1,0 +1,122 @@
+Schemathesis v4.35.0
+━━━━━━━━━━━━━━━━━━━━
+
+ ✅  Loaded specification from http://localhost:8080/openapi.json (in 3.53s)
+
+     Base URL:         http://localhost:8080/
+     Specification:    Open API 3.1.0
+     Operations:       57 selected / 57 total
+
+ ✅  API capabilities:
+
+     Supports NULL byte in headers:                            ✘
+     Accepts backslash and control characters in URL paths:    ✓
+
+ ⏭   Examples (in 0.05s)
+
+     ⏭  57 skipped
+
+ ✅  Coverage (in 6.95s)
+
+     ✅ 57 passed
+
+ ✅  Fuzzing (in 16.23s)
+
+     ✅ 57 passed
+
+=================================== WARNINGS ===================================
+
+Authentication failed: 50 operations returned only 401/403 responses
+
+401 Unauthorized (50 operations):
+  - DELETE /api/events/{event_id}/ticket-types/{tt_id}/waitlist
+  - DELETE /api/orgs/{org_id}/members/{user_id}
+  - DELETE /api/orgs/{org_id}/teams/{team_id}
+  - DELETE /api/orgs/{org_id}/teams/{team_id}/members/{user_id}
+  - DELETE /api/orgs/{org_id}/webhooks/{webhook_id}
+  - GET /api/events/{event_id}/ticket-types/{tt_id}/waitlist/me
+  - GET /api/me
+  - GET /api/me/orders
+  - GET /api/me/tickets
+  - GET /api/orders/{order_id}
+  - GET /api/orgs
+  - GET /api/orgs/{org_id}
+  - GET /api/orgs/{org_id}/events
+  - GET /api/orgs/{org_id}/events/{event_id}
+  - GET /api/orgs/{org_id}/events/{event_id}/attendees
+  - GET /api/orgs/{org_id}/events/{event_id}/attendees.csv
+  - GET /api/orgs/{org_id}/events/{event_id}/promo-codes
+  - GET /api/orgs/{org_id}/ledger
+  - GET /api/orgs/{org_id}/members
+  - GET /api/orgs/{org_id}/orders
+  - GET /api/orgs/{org_id}/teams
+  - GET /api/orgs/{org_id}/teams/{team_id}/members
+  - GET /api/orgs/{org_id}/webhooks
+  - GET /api/orgs/{org_id}/webhooks/{webhook_id}/deliveries
+  - GET /api/tickets/{ticket_id}
+  - PATCH /api/orgs/{org_id}/events/{event_id}
+  - PATCH /api/orgs/{org_id}/events/{event_id}/promo-codes/{promo_id}
+  - PATCH /api/orgs/{org_id}/events/{event_id}/ticket-types/{tt_id}
+  - PATCH /api/orgs/{org_id}/members/{user_id}
+  - PATCH /api/orgs/{org_id}/teams/{team_id}
+  - POST /api/auth/logout
+  - POST /api/events/{event_id}/orders
+  - POST /api/events/{event_id}/ticket-types/{tt_id}/waitlist
+  - POST /api/orders/{order_id}/cancel
+  - POST /api/orders/{order_id}/pay
+  - POST /api/orgs
+  - POST /api/orgs/{org_id}/events
+  - POST /api/orgs/{org_id}/events/{event_id}/attendees/import
+  - POST /api/orgs/{org_id}/events/{event_id}/cancel
+  - POST /api/orgs/{org_id}/events/{event_id}/check-in
+  - POST /api/orgs/{org_id}/events/{event_id}/promo-codes
+  - POST /api/orgs/{org_id}/events/{event_id}/publish
+  - POST /api/orgs/{org_id}/events/{event_id}/ticket-types
+  - POST /api/orgs/{org_id}/members
+  - POST /api/orgs/{org_id}/orders/{order_id}/refunds
+  - POST /api/orgs/{org_id}/teams
+  - POST /api/orgs/{org_id}/teams/{team_id}/members
+  - POST /api/orgs/{org_id}/webhooks
+  - POST /api/tickets/{ticket_id}/transfer
+  - PUT /api/orgs/{org_id}/events/{event_id}/cover
+
+💡 Ensure valid authentication credentials are set via `--auth` or `-H`
+
+Missing test data: 3 operations repeatedly returned 404 Not Found, preventing tests from reaching your API's core logic
+
+  - GET /api/events/{event_id}
+  - GET /api/events/{event_id}/cover
+  - GET /api/events/{event_id}/ticket-types/{tt_id}/seats
+
+💡 Schemathesis found no operation that creates this data - create it outside the test run and supply the identifiers in your config file
+
+Schema validation mismatch: 2 operations mostly rejected generated data due to validation errors, indicating schema constraints don't match API validation
+
+  - POST /api/auth/login
+  - POST /api/auth/register
+
+💡 Check your schema constraints - API validation may be stricter than documented
+
+=================================== SUMMARY ====================================
+
+API Operations:
+  Selected: 57/57
+  Tested: 57
+
+Test Phases:
+  ⏭  Examples
+  ✅ Coverage
+  ✅ Fuzzing
+  ⏭  Stateful (not applicable)
+
+Warnings:
+  ⚠️ Authentication failed: 50 operations returned only 401/403 responses
+  ⚠️ Missing test data: 3 operations repeatedly returned 404 responses
+  ⚠️ Schema validation mismatch: 2 operations mostly rejected generated data
+
+Test cases:
+  3570 generated, 3570 passed
+
+Seed: 135448778902265891398200243684735565758
+
+============================= 3 warnings in 23.40s =============================

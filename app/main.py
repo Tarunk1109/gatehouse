@@ -68,12 +68,18 @@ app = FastAPI(
     redirect_slashes=False,
     docs_url="/api/docs" if settings.enable_docs else None,
     redoc_url=None,
-    openapi_url="/api/openapi.json" if settings.enable_docs else None,
+    openapi_url="/openapi.json" if settings.enable_docs else None,
 )
 
 for router in ROUTERS:
     for r in router:
         app.add_api_route("/api" + r.path, endpoint(r), methods=[r.method], include_in_schema=False)
+
+
+if settings.enable_docs:
+    from app.openapi import install
+
+    install(app, ROUTERS)
 
 
 @app.exception_handler(StarletteHTTPException)
