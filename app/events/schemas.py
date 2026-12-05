@@ -10,7 +10,8 @@ exception: there `null` is allowed and clears the bound.
 """
 from typing import Annotated
 
-from pydantic import Field
+from pydantic import Field, model_validator
+import re
 
 from app.core.validation import StrictModel, text
 
@@ -50,11 +51,24 @@ class EventPatchBody(StrictModel):
 class TicketTypeCreateBody(StrictModel):
     name: text(1, 200, strip=True)
     price_cents: Price
-    quantity: Quantity
+    quantity: Quantity = None
+    seats: Annotated[list[text(1, 10)], Field(min_length=1, max_length=5000)] = None
+
     max_per_order: MaxPerOrder = 10
     sales_start: UtcTime | None = None
     sales_end: UtcTime | None = None
     fee_cents: Fee = 0
+
+    @model_validator(mode="after")
+    def seat_capacity(self):
+        if ("seats" in self.model_fields_set) == ("quantity" in self.model_fields_set):
+            raise ValueError("send exactly one of seats and quantity")
+        if self.seats is not None:
+            if any(re.fullmatch(r"[A-Za-z0-9-]{1,10}", s) is None for s in self.seats):
+                raise ValueError("invalid seat label")
+            if len({s.upper() for s in self.seats}) != len(self.seats):
+                raise ValueError("duplicate seat label")
+        return self
 
 
 class TicketTypePatchBody(StrictModel):

@@ -33,7 +33,7 @@ ORDER_COLUMNS = (
 TICKET_COLUMNS = (
     "id, seq, order_id, event_id, ticket_type_id, holder_email, holder_name, code,"
     " price_cents, fee_cents, tax_cents, refunded_cents, transfer_count, status, checked_in_at,"
-    " created_at"
+    " seat_id, seat_label, created_at"
 )
 
 
@@ -57,7 +57,10 @@ def load_items(db: Connection, order_ids: list) -> dict[str, list[dict]]:
     rows = all_rows(
         db,
         "SELECT oi.order_id, oi.ticket_type_id, oi.quantity, oi.unit_price_cents,"
-        " oi.unit_discount_cents, oi.unit_fee_cents, oi.unit_tax_cents"
+        " oi.unit_discount_cents, oi.unit_fee_cents, oi.unit_tax_cents,"
+        " CASE WHEN tt.seated THEN ARRAY(SELECT s.label FROM order_seats os"
+        " JOIN seats s ON s.id = os.seat_id WHERE os.order_id = oi.order_id"
+        " AND os.ticket_type_id = oi.ticket_type_id ORDER BY s.seq) END AS seats"
         " FROM order_items oi JOIN ticket_types tt ON tt.id = oi.ticket_type_id"
         " WHERE oi.order_id = ANY(CAST(:ids AS uuid[]))"
         " ORDER BY oi.order_id, tt.seq",
@@ -106,6 +109,24 @@ def issue_tickets(db: Connection, order: dict, items: list[dict], holder_email: 
     """One ticket per unit, prices copied from the order item (fixed when the order was
     created), codes of 192 random bits. price_cents is the price paid (after discount)."""
     for item in items:
+        if item["seats"] is not None:
+            execute(
+                db,
+                "INSERT INTO tickets (org_id, event_id, ticket_type_id, order_id, holder_email,"
+                " holder_name, code, price_cents, fee_cents, tax_cents, seat_id, seat_label)"
+                " SELECT :org, :e, :tt, :o, :em, :nm, u.code, :p, :fee, :tax, s.id, s.label"
+                " FROM (SELECT seats.id, seats.label, row_number() OVER (ORDER BY seats.seq) AS n"
+                " FROM order_seats os JOIN seats ON seats.id = os.seat_id"
+                " WHERE os.order_id = :o AND os.ticket_type_id = :tt) s"
+                " JOIN unnest(CAST(:codes AS text[])) WITH ORDINALITY AS u(code, n) ON u.n = s.n"
+                " ORDER BY s.n",
+                org=order["org_id"], e=order["event_id"], tt=item["ticket_type_id"], o=order["id"],
+                em=holder_email, nm=holder_name,
+                p=item["unit_price_cents"] - item["unit_discount_cents"],
+                fee=item["unit_fee_cents"], tax=item["unit_tax_cents"],
+                codes=[new_ticket_code() for _ in range(int(item["quantity"]))],
+            )
+            continue
         codes = [new_ticket_code() for _ in range(int(item["quantity"]))]
         execute(
             db,
@@ -147,15 +168,16 @@ def _end_pending(db: Connection, order: dict, status: str) -> dict:
         execute(db, "UPDATE orders SET status = 'expired' WHERE id = :id", id=order["id"])
     else:
         execute(db, "UPDATE orders SET status = 'cancelled' WHERE id = :id", id=order["id"])
-    inventory.release(db, tts, lines, sold=False)
+    inventory.release(db, tts, lines, sold=False, order_id=order["id"])
     promos.release(db, [order["id"]])  # after the ticket types (DECISIONS P-10)
     return load_order(db, order["id"])
 
 
 # ---------------------------------------------------------------- T1 create (and shared idempotency helpers)
 
-def _fingerprint(event_id: str, lines: dict[str, int], promo_code: str | None) -> str:
-    merged = ",".join(f"{tt}:{qty}" for tt, qty in sorted(lines.items()))
+def _fingerprint(event_id: str, lines: dict[str, int], promo_code: str | None, seats: dict) -> str:
+    merged = ",".join(f"{tt}:S:{','.join(sorted(seats[tt]))}" if tt in seats else f"{tt}:{qty}"
+                      for tt, qty in sorted(lines.items()))
     promo = f"|promo:{promo_code.upper()}" if promo_code is not None else ""
     return sha256_hex(f"order|{event_id}|{merged}{promo}")
 
@@ -231,10 +253,11 @@ def _on_sale(tt: dict, now) -> bool:
 
 
 def create_order(db: Connection, user: dict, event_id: str, key: str,
-                 lines: dict[str, int], promo_code: str | None = None) -> tuple[int, dict]:
+                 lines: dict[str, int], promo_code: str | None = None, seats: dict | None = None) -> tuple[int, dict]:
     """PLAN §4.2 T1 steps 3-12. Returns (status, body); a replay returns the stored pair."""
     # 3-4. Fingerprint (the promo code is part of the body), then look for a committed twin.
-    fp = _fingerprint(event_id, lines, promo_code)
+    seats = seats or {}
+    fp = _fingerprint(event_id, lines, promo_code, seats)
     stored = load_key(db, user["id"], key)
     key_conflict = False
     if stored is not None:
@@ -245,12 +268,21 @@ def create_order(db: Connection, user: dict, event_id: str, key: str,
     # 5. Ticket types unlocked: membership in this event and max_per_order (400s).
     found = all_rows(
         db,
-        "SELECT id, max_per_order FROM ticket_types"
+        "SELECT id, max_per_order, seated FROM ticket_types"
         " WHERE event_id = :e AND id = ANY(CAST(:ids AS uuid[]))",
         e=event_id, ids=sorted(lines),
     )
     if len(found) != len(lines):
         raise validation("items: ticket type does not belong to this event")
+    for tt in found:
+        tt_id = str(tt["id"])
+        if tt["seated"] != (tt_id in seats):
+            raise validation()
+        if tt["seated"]:
+            known = all_rows(db, "SELECT label_key FROM seats WHERE ticket_type_id = :tt"
+                             " AND label_key = ANY(CAST(:keys AS text[]))", tt=tt_id, keys=seats[tt_id])
+            if len(known) != len(seats[tt_id]):
+                raise validation()
     for tt in found:
         if lines[str(tt["id"])] > tt["max_per_order"]:
             raise ApiError(400, "max_per_order_exceeded")
@@ -293,12 +325,14 @@ def create_order(db: Connection, user: dict, event_id: str, key: str,
              for tt_id in lines}
     sums = pricing.totals(units, lines)
     free = sums["total_cents"] == 0  # a price-0 ticket with a fee is not free
-    inventory.reserve(db, tts, lines, paid=free)
+    inventory.reserve(db, tts, lines, paid=free, seats=seats)
     if promo is not None:
         promo = promos.claim(db, promo["id"], user["id"])  # locked after the ticket types
 
     # 11. Pending order with a hold, or a free order paid on the spot.
     row = insert_order(db, user["id"], event_id, event["org_id"], sums, free, key=key, promo=promo)
+    for tt_id in sorted(seats):
+        inventory.hold_seats(db, tts[tt_id], seats[tt_id], row["id"], free)
     if promo is not None:
         promos.record(db, promo, user["id"], row["id"])
     for tt_id in sorted(lines, key=lambda t: tts[t]["seq"]):
@@ -332,7 +366,7 @@ def pay(db: Connection, user: dict, order_id, card_number: str) -> dict | ApiErr
     items = load_items(db, [order["id"]])[str(order["id"])]
     lines = _lines(items)
     tts = inventory.lock_ticket_types(db, lines.keys())
-    inventory.confirm(db, tts, lines)
+    inventory.confirm(db, tts, lines, order["id"])
     execute(
         db,
         "UPDATE orders SET status = 'paid', paid_at = now(), card_last4 = :l4 WHERE id = :id",

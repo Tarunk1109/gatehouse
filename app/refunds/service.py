@@ -103,7 +103,7 @@ def refund(db: Connection, user: dict, order_id, key: str, ticket_ids: list[str]
     execute(db, "UPDATE tickets SET status = 'void', refunded_cents = price_cents + tax_cents"
                 " WHERE id = ANY(CAST(:ids AS uuid[]))", ids=ticket_ids)
     refund_row = record_refund(db, order, ticket_ids, "refund")
-    inventory.release(db, tts, lines, sold=True)
+    inventory.release(db, tts, lines, sold=True, ticket_ids=ticket_ids)
     live = scalar(db, "SELECT count(*) FROM tickets WHERE order_id = :o AND status <> 'void'",
                   o=order_id)
     execute(db, "UPDATE orders SET status = :s WHERE id = :o",

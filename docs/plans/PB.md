@@ -1,6 +1,6 @@
 # Phase PB: Addendum B (fees and tax, promo codes, transfers, reserved seats)
 
-**Status (15:15):** PB1, PB2 and PB3 are built and green on `master` (Claude). **PB4 (reserved seats) is handed to Codex** and builds from the Slice 4 section below. Seams it can use: `orders.service.ORDER_COLUMNS` / `TICKET_COLUMNS` (add `seat_label` once), `orders.service.insert_order` / `insert_item` / `issue_tickets`, `inventory.reserve` / `confirm` / `release` / `promote` / `clear`, `orders.service._fingerprint` (add seat labels), `serializers.order_item` / `ticket` / `ticket_type`. Migration 007 is free for seats. DECISIONS continues at 115.
+**Status (15:40):** PB1–PB4 are built and green on `master` (PB1–PB3 Claude, PB4 Codex). PB4 clean rebuild gate: 223 passed, 2 Docker-only tests skipped; `reconcile.sql` returned zero rows; app logs had no secrets or 500s. Migration 007 implements seats; decisions 115–124 record PB4. The P4 merge items below remain applicable.
 
 Approved 2026-12-05 with two changes: `GET /api/me/orders` omits codes like `GET /orders/{id}` (TR6), and no security-reviewer pass after PB4 (Codex reviews).
 

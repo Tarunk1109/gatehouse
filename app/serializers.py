@@ -57,6 +57,10 @@ def event(row: dict) -> dict:
     }
 
 
+def seat(row: dict) -> dict:
+    return {"label": row["label"], "status": row["state"]}
+
+
 def ticket_type(row: dict) -> dict:
     return {
         "id": str(row["id"]),
@@ -65,6 +69,7 @@ def ticket_type(row: dict) -> dict:
         "price_cents": int(row["price_cents"]),
         "fee_cents": int(row["fee_cents"]),
         "quantity": int(row["quantity"]),
+        "seated": row["seated"],
         "max_per_order": int(row["max_per_order"]),
         "sales_start": fmt(row["sales_start"]),
         "sales_end": fmt(row["sales_end"]),
@@ -79,6 +84,7 @@ def event_detail(event_row: dict, tt_rows: list[dict]) -> dict:
 
 def order_item(row: dict) -> dict:
     return {
+        "seats": row["seats"],
         "ticket_type_id": str(row["ticket_type_id"]),
         "quantity": int(row["quantity"]),
         "unit_price_cents": int(row["unit_price_cents"]),
@@ -125,6 +131,7 @@ def ticket(row: dict) -> dict:
         "tax_cents": int(row["tax_cents"]),
         "refunded_cents": int(row["refunded_cents"]) if row["refunded_cents"] is not None else None,
         "transfer_count": int(row["transfer_count"]),
+        "seat": row["seat_label"],
         "status": row["status"],
         "checked_in_at": fmt(row["checked_in_at"]),
         "created_at": fmt(row["created_at"]),

@@ -178,4 +178,42 @@ UNION ALL
 SELECT 'order with a promo code but no redemption row', o.id::text, o.promo_code
   FROM orders o
  WHERE o.promo_code_id IS NOT NULL
-   AND NOT EXISTS (SELECT 1 FROM promo_redemptions r WHERE r.order_id = o.id);
+   AND NOT EXISTS (SELECT 1 FROM promo_redemptions r WHERE r.order_id = o.id)
+-- Addendum B, PB4: seat inventory and immutable order allocations.
+UNION ALL
+SELECT 'seat counts <> seated inventory counters', tt.id::text,
+       format('quantity=%s held=%s sold=%s', tt.quantity, tt.held_count, tt.sold_count)
+  FROM ticket_types tt LEFT JOIN seats s ON s.ticket_type_id = tt.id
+ WHERE tt.seated
+ GROUP BY tt.id
+HAVING count(s.id) <> tt.quantity
+    OR count(*) FILTER (WHERE s.state = 'held') <> tt.held_count
+    OR count(*) FILTER (WHERE s.state = 'sold') <> tt.sold_count
+    OR count(*) FILTER (WHERE s.state = 'available') <> tt.quantity - tt.held_count - tt.sold_count
+UNION ALL
+SELECT 'live seated ticket inconsistent with sold seat', t.id::text, t.status
+  FROM tickets t JOIN ticket_types tt ON tt.id = t.ticket_type_id
+  LEFT JOIN seats s ON s.id = t.seat_id
+ WHERE t.status <> 'void' AND tt.seated
+   AND (s.id IS NULL OR s.state <> 'sold' OR s.order_id IS DISTINCT FROM t.order_id
+        OR s.ticket_type_id <> t.ticket_type_id OR s.label <> t.seat_label)
+UNION ALL
+SELECT 'seat state inconsistent with order allocation', s.id::text, s.state
+  FROM seats s LEFT JOIN orders o ON o.id = s.order_id
+ WHERE s.state <> 'available'
+   AND (NOT EXISTS (SELECT 1 FROM order_seats os WHERE os.order_id = s.order_id
+                     AND os.seat_id = s.id AND os.ticket_type_id = s.ticket_type_id)
+        OR (s.state = 'held' AND o.status <> 'pending')
+        OR (s.state = 'sold' AND NOT EXISTS
+            (SELECT 1 FROM tickets t WHERE t.seat_id = s.id AND t.status <> 'void')))
+UNION ALL
+SELECT 'seated item quantity <> allocated seats', oi.order_id::text, oi.ticket_type_id::text
+  FROM order_items oi JOIN ticket_types tt ON tt.id = oi.ticket_type_id
+ WHERE tt.seated AND oi.quantity <> (SELECT count(*) FROM order_seats os
+       WHERE os.order_id = oi.order_id AND os.ticket_type_id = oi.ticket_type_id)
+UNION ALL
+SELECT 'ticket seat type or label inconsistent', t.id::text, t.status
+  FROM tickets t JOIN ticket_types tt ON tt.id = t.ticket_type_id
+  LEFT JOIN seats s ON s.id = t.seat_id
+ WHERE tt.seated <> (t.seat_id IS NOT NULL)
+    OR (t.seat_id IS NOT NULL AND (s.ticket_type_id <> t.ticket_type_id OR s.label <> t.seat_label));

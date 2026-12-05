@@ -236,7 +236,7 @@ TICKET_TYPE_KEYS = {
     "id", "event_id", "name", "price_cents", "quantity", "max_per_order",
     "sales_start", "sales_end", "remaining", "created_at",
 }
-TICKET_TYPE_KEYS |= {"fee_cents"}  # Addendum B (DECISIONS 89/90)
+TICKET_TYPE_KEYS |= {"fee_cents", "seated"}  # Addendum B (DECISIONS 89/90)
 PAGE_KEYS = {"items", "next_cursor"}
 
 DEFAULT_EVENT = {
@@ -318,6 +318,7 @@ def assert_event_shape(event, org_id: str | None = None, status: str | None = No
 
 
 def assert_ticket_type_shape(tt, event_id: str | None = None) -> None:
+    assert type(tt["seated"]) is bool
     assert isinstance(tt, dict) and set(tt.keys()) == TICKET_TYPE_KEYS, (
         f"ticket type keys must be {TICKET_TYPE_KEYS}: {tt!r}"
     )
@@ -472,13 +473,13 @@ ORDER_KEYS = {
 ORDER_KEYS |= {"subtotal_cents", "discount_cents", "fees_cents", "tax_cents"}  # Addendum B (DECISIONS 89/90)
 ORDER_KEYS |= {"promo_code"}  # Addendum B PB2: upper-case code or null (DECISIONS 103)
 ORDER_ITEM_KEYS = {"ticket_type_id", "quantity", "unit_price_cents"}
-ORDER_ITEM_KEYS |= {"unit_discount_cents", "unit_fee_cents", "unit_tax_cents"}  # Addendum B (DECISIONS 89/90)
+ORDER_ITEM_KEYS |= {"unit_discount_cents", "unit_fee_cents", "unit_tax_cents", "seats"}  # Addendum B (DECISIONS 89/90)
 TICKET_KEYS = {
     "id", "order_id", "event_id", "ticket_type_id", "holder_email", "holder_name",
     "code", "price_cents", "status", "checked_in_at", "created_at",
 }
 TICKET_KEYS |= {"price_paid_cents", "fee_cents", "tax_cents", "refunded_cents"}  # Addendum B (DECISIONS 89/90)
-TICKET_KEYS |= {"transfer_count"}  # Addendum B PB3: 0 for a ticket never transferred (DECISIONS 108)
+TICKET_KEYS |= {"transfer_count", "seat"}  # Addendum B PB3: 0 for a ticket never transferred (DECISIONS 108)
 # GET /me/orders items are order objects plus the order's tickets (DECISIONS 111).
 ME_ORDER_KEYS = ORDER_KEYS | {"tickets"}
 MAX_TRANSFERS = 3
@@ -557,7 +558,7 @@ def order_item(tt, quantity: int, unit_price: int, discount: int = 0, fee: int =
     """The expected order item object (DECISIONS 38, 90). tt is a ticket type or an id."""
     return {"ticket_type_id": tt["id"] if isinstance(tt, dict) else tt, "quantity": quantity,
             "unit_price_cents": unit_price, "unit_discount_cents": discount,
-            "unit_fee_cents": fee, "unit_tax_cents": tax}
+            "unit_fee_cents": fee, "unit_tax_cents": tax, "seats": None}
 
 
 def assert_order_shape(order, status: str | None = None, event_id: str | None = None,
@@ -573,8 +574,10 @@ def assert_order_shape(order, status: str | None = None, event_id: str | None = 
         assert isinstance(it, dict) and set(it.keys()) == ORDER_ITEM_KEYS, f"bad item {it!r}"
         assert isinstance(it["ticket_type_id"], str)
         assert_int(it["quantity"], "quantity")
-        for k in ORDER_ITEM_KEYS - {"ticket_type_id"}:
+        for k in ORDER_ITEM_KEYS - {"ticket_type_id", "seats"}:
             assert_int(it[k], k)
+        assert it["seats"] is None or (isinstance(it["seats"], list)
+            and len(it["seats"]) == it["quantity"] and len(set(it["seats"])) == it["quantity"])
     # Addendum B: each money field is the sum over items; total = subtotal - discount + fees + tax.
     its = order["items"]
     for field, unit in (("subtotal_cents", "unit_price_cents"), ("discount_cents", "unit_discount_cents"),
@@ -617,6 +620,7 @@ def assert_ticket_shape(ticket, order_id: str | None = None, holder: dict | None
     assert isinstance(ticket["id"], str) and UUID4_RE.match(ticket["id"]), ticket
     if "code" in want:
         assert isinstance(ticket["code"], str) and CODE_RE.match(ticket["code"]), ticket
+    assert ticket["seat"] is None or (isinstance(ticket["seat"], str) and re.fullmatch(r"[A-Za-z0-9-]{1,10}", ticket["seat"]))
     assert_int(ticket["transfer_count"], "transfer_count")                      # DECISIONS 108
     assert 0 <= ticket["transfer_count"] <= MAX_TRANSFERS, ticket
     assert ticket["status"] in ("valid", "void", "checked_in"), ticket

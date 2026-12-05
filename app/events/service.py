@@ -56,7 +56,7 @@ def load_ticket_type(db: Connection, event_id, tt_id) -> dict | None:
     return one(
         db,
         "SELECT id, seq, event_id, org_id, name, price_cents, fee_cents, quantity, max_per_order,"
-        " sales_start, sales_end, sold_count, held_count, created_at"
+        " sales_start, sales_end, sold_count, held_count, seated, created_at"
         " FROM ticket_types WHERE id = :id AND event_id = :e",
         id=tt_id, e=event_id,
     )
@@ -66,7 +66,7 @@ def list_ticket_types(db: Connection, event_id) -> list[dict]:
     return all_rows(
         db,
         "SELECT id, seq, event_id, org_id, name, price_cents, fee_cents, quantity, max_per_order,"
-        " sales_start, sales_end, sold_count, held_count, created_at"
+        " sales_start, sales_end, sold_count, held_count, seated, created_at"
         " FROM ticket_types WHERE event_id = :e ORDER BY seq",
         e=event_id,
     )
@@ -258,19 +258,23 @@ def cancel_event(db: Connection, org_id, event_id) -> dict:
 
 # ---------------------------------------------------------------- ticket types
 
-def create_ticket_type(db: Connection, event: dict, name: str, price_cents: int, quantity: int,
-                       max_per_order: int, window: dict, fee_cents: int = 0) -> dict:
+def create_ticket_type(db: Connection, event: dict, name: str, price_cents: int, quantity: int | None,
+                       max_per_order: int, window: dict, fee_cents: int = 0,
+                       seats: list[str] | None = None) -> dict:
     _lock_event(db, event["id"], exclusive=False)
     row = one(
         db,
         "INSERT INTO ticket_types (event_id, org_id, name, price_cents, fee_cents, quantity,"
-        " max_per_order, sales_start, sales_end)"
-        " VALUES (:e, :org, :n, :p, :f, :q, :m, :ss, :se)"
+        " max_per_order, sales_start, sales_end, seated)"
+        " VALUES (:e, :org, :n, :p, :f, :q, :m, :ss, :se, :seated)"
         " RETURNING id",
-        e=event["id"], org=event["org_id"], n=name, p=price_cents, f=fee_cents, q=quantity,
+        e=event["id"], org=event["org_id"], n=name, p=price_cents, f=fee_cents,
+        q=len(seats) if seats is not None else quantity, seated=seats is not None,
         m=max_per_order,
         ss=window.get("sales_start"), se=window.get("sales_end"),
     )
+    if seats is not None:
+        inventory.create_seats(db, row["id"], seats)
     return load_ticket_type(db, event["id"], row["id"])
 
 

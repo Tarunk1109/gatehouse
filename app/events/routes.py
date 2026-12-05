@@ -9,7 +9,7 @@ import re
 from app import serializers
 from app.core import visibility
 from app.core.db import all_rows
-from app.core.errors import forbidden, not_found
+from app.core.errors import forbidden, not_found, validation
 from app.core.http import Route, created, ok
 from app.events import service
 from app.teams import service as teams
@@ -121,7 +121,7 @@ def create_ticket_type(ctx):
     window = service.parse_window(_sent(body))
     service.check_window(window.get("sales_start"), window.get("sales_end"))
     tt = service.create_ticket_type(ctx.db, event, body.name, body.price_cents, body.quantity,
-                                    body.max_per_order, window, body.fee_cents)
+                                    body.max_per_order, window, body.fee_cents, body.seats)
     return created({"ticket_type": serializers.ticket_type(tt)})
 
 
@@ -133,6 +133,8 @@ def patch_ticket_type(ctx):
         raise not_found()
     access.require("events.write")
     fields = _sent(ctx.json(TicketTypePatchBody))
+    if tt["seated"] and "quantity" in fields:
+        raise validation()
     window = service.parse_window(fields)
     service.check_window(window.get("sales_start", tt["sales_start"]),
                          window.get("sales_end", tt["sales_end"]))
@@ -182,7 +184,22 @@ def public_get_event(ctx):
     return ok(serializers.event_detail(event, service.list_ticket_types(ctx.db, event["id"])))
 
 
+def public_seats(ctx):
+    event = service.load_public_event(ctx.db, ctx.path_id("event_id"))
+    if event is None:
+        raise not_found()
+    tt = service.load_ticket_type(ctx.db, event["id"], ctx.path_id("tt_id"))
+    if tt is None or not tt["seated"]:
+        raise not_found()
+    page = ctx.page()
+    rows = all_rows(ctx.db, "SELECT seq, label, state FROM seats"
+                    " WHERE ticket_type_id = :tt AND seq > :after ORDER BY seq LIMIT :lim",
+                    tt=tt["id"], after=page.after, lim=page.fetch)
+    return ok(page.result(rows, serializers.seat))
+
+
 ROUTES = [
+    Route("GET", "/events/{event_id}/ticket-types/{tt_id}/seats", public_seats),
     Route("POST", "/orgs/{org_id}/events", create_event),
     Route("GET", "/orgs/{org_id}/events", list_events),
     Route("GET", "/orgs/{org_id}/events/{event_id}", get_event),

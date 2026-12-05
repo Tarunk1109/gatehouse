@@ -533,6 +533,8 @@ Agent C implements these names. Phase is when the test must be green.
 | ST8 | Freed seat (refund/expiry/cancel) is available or goes to the waitlist | `test_seat_release_waitlist` | PB4 |
 | ST9 | Concurrent overlapping orders: no seat twice, no 500, no timeout | `test_seat_overlap_race` | PB4 |
 
+PB4 coverage: `tests/contract/test_seats.py` (ST1–ST8, release/promotion and promo pricing), `tests/concurrency/test_seats_concurrency.py` (ST9), and `tests/security/test_seats_security.py` (seat map scoping and error priority).
+
 R5 (priority), R6 (cross-tenant) and R9 (pagination) also cover the 7 team routes from PA and the 6 P3 routes (refund, ledger, cancel, check-in, waitlist join/leave/me).
 
 R5, R6 and R9 also cover the Addendum B routes: the 3 promo code routes (PB2), `GET /tickets/{id}` and `POST /tickets/{id}/transfer` (PB3), and the public seat map (PB4).

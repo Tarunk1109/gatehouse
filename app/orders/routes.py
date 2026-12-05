@@ -9,6 +9,7 @@ else gets 404. A member who can see it but is not the buyer gets 403 on pay and
 cancel.
 """
 import uuid
+import re
 
 from app import serializers
 from app.core import authz, visibility
@@ -40,15 +41,30 @@ def _load_visible_order(ctx) -> tuple[dict, bool, str | None]:
     return order, False, role
 
 
-def _merge_lines(body: OrderCreateBody) -> dict[str, int]:
+def _merge_lines(body: OrderCreateBody) -> tuple[dict[str, int], dict[str, list[str]]]:
     lines: dict[str, int] = {}
+    seats: dict[str, list[str]] = {}
     for line in body.items:
         try:
             tt_id = str(uuid.UUID(line.ticket_type_id))
         except ValueError:
             raise validation("items.ticket_type_id: must be a ticket type id") from None
-        lines[tt_id] = lines.get(tt_id, 0) + line.quantity
-    return lines
+        if ("seats" in line.model_fields_set) == ("quantity" in line.model_fields_set):
+            raise validation()
+        if line.seats is not None:
+            if any(re.fullmatch(r"[A-Za-z0-9-]{1,10}", label) is None for label in line.seats):
+                raise validation()
+            if tt_id in lines and tt_id not in seats:
+                raise validation()
+            seats.setdefault(tt_id, []).extend(s.upper() for s in line.seats)
+            if len(set(seats[tt_id])) != len(seats[tt_id]):
+                raise validation()
+            lines[tt_id] = len(seats[tt_id])
+        else:
+            if tt_id in seats:
+                raise validation()
+            lines[tt_id] = lines.get(tt_id, 0) + line.quantity
+    return lines, seats
 
 
 def create_order(ctx):
@@ -59,8 +75,8 @@ def create_order(ctx):
         raise not_found()
     body = ctx.json(OrderCreateBody)
     key = ctx.idempotency_key()
-    lines = _merge_lines(body)
-    status, payload = service.create_order(ctx.db, user, event_id, key, lines, body.promo_code)
+    lines, seats = _merge_lines(body)
+    status, payload = service.create_order(ctx.db, user, event_id, key, lines, body.promo_code, seats)
     return json_response(status, payload)
 
 

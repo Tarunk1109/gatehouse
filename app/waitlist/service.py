@@ -117,6 +117,10 @@ def create_promoted_order(db: Connection, tt: dict, user_id, unit: dict, free: b
     sums = pricing.totals({str(tt["id"]): unit}, {str(tt["id"]): 1})
     row = orders.insert_order(db, user_id, tt["event_id"], tt["org_id"], sums, free,
                               source="waitlist")
+    if tt["seated"]:
+        seat = one(db, "SELECT label_key FROM seats WHERE ticket_type_id = :tt"
+                   " AND state = 'available' ORDER BY seq LIMIT 1", tt=tt["id"])
+        inventory.hold_seats(db, tt, [seat["label_key"]], row["id"], free)
     orders.insert_item(db, row["id"], tt["id"], 1, unit)
     order = orders.load_order(db, row["id"])
     items = orders.load_items(db, [order["id"]])[str(order["id"])]

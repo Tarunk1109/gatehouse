@@ -143,7 +143,7 @@ def _assert_event(ev, tax: int | None = None) -> dict:
 def _item(tt, quantity: int, price: int, fee: int, tax: int, discount: int = 0) -> dict:
     return {"ticket_type_id": tt["id"] if isinstance(tt, dict) else tt, "quantity": quantity,
             "unit_price_cents": price, "unit_discount_cents": discount,
-            "unit_fee_cents": fee, "unit_tax_cents": tax}
+            "unit_fee_cents": fee, "unit_tax_cents": tax, "seats": None}
 
 
 def _assert_order(order, status: str | None = None, items: list | None = None,
@@ -161,7 +161,7 @@ def _assert_order(order, status: str | None = None, items: list | None = None,
     assert isinstance(order["items"], list) and order["items"], order
     for it in order["items"]:
         _keys(it, PB_ITEM_KEYS, LATER_ITEM_KEYS, "order item")
-        for k in PB_ITEM_KEYS - {"ticket_type_id"}:
+        for k in PB_ITEM_KEYS - {"ticket_type_id", "seats"}:
             assert_int(it[k], k)
     its = order["items"]
     assert order["subtotal_cents"] == sum(i["quantity"] * i["unit_price_cents"] for i in its), order

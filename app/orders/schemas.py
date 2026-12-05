@@ -11,7 +11,8 @@ MAX_LINES = 100
 class OrderLine(StrictModel):
     ticket_type_id: text(1, 64)
     # Bounded only for sanity; the merged max_per_order check gives the specific 400.
-    quantity: Annotated[int, Field(ge=1, le=1_000_000)]
+    quantity: Annotated[int, Field(ge=1, le=1_000_000)] = None
+    seats: Annotated[list[text(1, 10)], Field(min_length=1, max_length=1000)] = None
 
 
 class OrderCreateBody(StrictModel):
