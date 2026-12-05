@@ -4,6 +4,34 @@ Judgment calls where the spec is silent or ambiguous, and conflicts between the
 plan (`docs/PLAN.md`) and the spec or `CLAUDE.md` amendments. Where they disagree,
 the spec wins, then the CLAUDE.md amendments, then the plan.
 
+## Table of contents
+
+Decisions grouped by area. Numbers are the existing decision numbers (`P-n` are plan conflicts). Links go to the section that holds them; a few decisions sit in a section of a different phase, so use the numbers to find them. No entry below was renumbered or edited.
+
+| Area | Decisions | Sections |
+|---|---|---|
+| Platform and runtime (including validation, cursors, limits, pagination order) | 1 to 9, 34 to 37, P-1 | [Runtime and platform (P0)](#runtime-and-platform-p0), [Review fixes (after P1)](#review-fixes-after-p1) |
+| Auth | 10 to 17, P-2 | [Auth (P0)](#auth-p0), [Plan conflicts](#plan-conflicts) |
+| Orgs | 18 to 23, 32, 33 | [Orgs and members (P1)](#orgs-and-members-p1), [Events and ticket types (P1)](#events-and-ticket-types-p1) |
+| Events and ticket types | 24 to 31, 85, 86, P-3, P-4 | [Events and ticket types (P1)](#events-and-ticket-types-p1), [Plan conflicts (P1)](#plan-conflicts-p1), [Addendum A open items](#addendum-a-open-items-decided-at-p3) |
+| Orders | 38 to 50 | [Orders core (P2)](#orders-core-p2) |
+| Money: refunds, ledger, cancellation, fees and tax | 72 to 77, 82, 87 to 93 | [Refunds, ledger, waitlist, cancellation, check-in (P3)](#refunds-ledger-waitlist-cancellation-check-in-p3), [Preparing for Addendum B](#preparing-for-addendum-b-decided-at-p3-b-not-implemented-yet), [Fees and tax (Addendum B, PB1)](#fees-and-tax-addendum-b-pb1) |
+| Waitlist and check-in | 78 to 81, 83, P-8 | [Refunds, ledger, waitlist, cancellation, check-in (P3)](#refunds-ledger-waitlist-cancellation-check-in-p3), [Plan conflicts (P3)](#plan-conflicts-p3) |
+| Teams (Addendum A) | 51 to 71, 84 to 86, P-5 to P-7 | [Plan conflicts (Addendum A)](#plan-conflicts-addendum-a), [Teams (Addendum A, phase PA)](#teams-addendum-a-phase-pa), [Addendum A open items](#addendum-a-open-items-decided-at-p3) |
+| Promo codes (Addendum B) | 94 to 105, P-9, P-10 | [Plan conflicts (Addendum B)](#plan-conflicts-addendum-b), [Promo codes (Addendum B, PB2)](#promo-codes-addendum-b-pb2) |
+| Reserved seats (Addendum B) | 115 to 124, P-10 | [Reserved seats (Addendum B, PB4)](#reserved-seats-addendum-b-pb4) |
+| Transfers (Addendum B) | 106 to 114 | [Transfers (Addendum B, PB3)](#transfers-addendum-b-pb3) |
+| Webhooks | 62, 63, 112, 126, 129, and the unnumbered P4 bullets | [P4 edge](#p4-edge), [Teams (Addendum A, phase PA)](#teams-addendum-a-phase-pa), [Transfers (Addendum B, PB3)](#transfers-addendum-b-pb3), [P4 + Addendum B merge](#p4--addendum-b-merge) |
+| Attendees, imports and covers | 127, 128, and the unnumbered P4 bullets | [P4 edge](#p4-edge), [P4 + Addendum B merge](#p4--addendum-b-merge) |
+| Integration and merges | 125, and the unnumbered P3/P4 bullets | [P3/P4 branch integration](#p3p4-branch-integration), [P4 + Addendum B merge](#p4--addendum-b-merge) |
+
+Quick index by section:
+
+- Plan conflicts: P-1, P-2 (top), P-3, P-4 (P1), P-5 to P-7 (Addendum A), P-8 (P3), P-9, P-10 (Addendum B).
+- 1 to 9 runtime and platform; 10 to 17 auth; 18 to 23 orgs and members; 24 to 33 events and ticket types, plus the member rules 32 and 33; 34 to 37 review fixes; 38 to 50 orders core.
+- 51 to 71 teams; 72 to 83 refunds, ledger, waitlist, cancellation, check-in; 84 to 86 Addendum A open items; 87 and 88 preparing for Addendum B.
+- 89 to 93 fees and tax; 94 to 105 promo codes; 106 to 114 transfers; 115 to 124 reserved seats; 125 to 129 P4 and Addendum B merge.
+
 ## Plan conflicts
 
 | # | Plan said | We do | Why |

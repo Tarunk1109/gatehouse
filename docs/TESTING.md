@@ -1,0 +1,162 @@
+# Gatehouse testing
+
+Numbers on this page come from `tests/`, the traceability matrix in [`PLAN.md`](PLAN.md) section 8, `scripts/reconcile.sql` and the gate entries in [`../harness/harness-log.md`](../harness/harness-log.md). Anything without a recorded source is marked "not measured".
+
+## Strategy
+
+- **Black-box, written blind.** Tests are HTTP tests with `httpx` against a running container (`BASE_URL`, default `http://localhost:8080`). They were written by the `test-writer` subagent (`.claude/agents/test-writer.md`) from `docs/SPEC.md`, the addenda and the traceability matrix only. That agent may not read `app/` and may not change anything outside `tests/` and `scripts/`. This keeps the tests an independent reading of the spec rather than a mirror of the code. The harness log records a test-writer run for P3 (35 tests); it does not record one for the P4 and PB4 tests, which were committed with the Codex-built code, so those are not blind by construction.
+- **Named from the matrix.** Each matrix row (R, A, O, E, D, F, L, W, C, H, N, TA, FT, PC, TR, ST, MB) names the test that must exist and the phase when it must be green.
+- **Isolated data.** Every test creates its own users, orgs and events with random suffixes, so tests run in any order.
+- **Concurrency tests assert invariants,** not timing: exactly `quantity` tickets sold, one ledger payment row, one 200 on check-in. They use at least 50 parallel requests, and the harness runs `reconcile.sql` after them (below).
+- **The app is fixed, not the test.** If a test fails, the builder fixes the app. A test changes only when it contradicts the spec, and the change is logged. Examples in the log: a `Bearer ` (trailing space) case that httpx cannot send was removed (P0); existing exact-shape assertions were extended where Addendum B changed the contract (PB1, PB4, the P4 merge).
+- **A phase gate runs against the real container,** not against unit mocks: clean `docker compose down -v && docker compose up -d --build`, the full suite, `scripts/reconcile.sql` returning zero rows, and a log check for errors and secrets.
+- **Defense in depth beyond the tests:** the database CHECKs and unique indexes ([`SECURITY.md`](SECURITY.md#database-level-backstops)), and `reconcile.sql` as an independent oracle for the ledger and inventory.
+
+## How to run
+
+```bash
+docker compose down -v && docker compose up -d --build        # clean start
+curl -s localhost:8080/api/health                             # {"status":"ok"}
+BASE_URL=http://localhost:8080 pytest tests -q -x             # the suite (host side)
+docker compose exec -T db psql -U gatehouse -d gatehouse < scripts/reconcile.sql   # must print zero rows
+docker compose logs app                                       # scan for errors and secrets
+```
+
+- `pytest.ini` sets `testpaths = tests` and `pythonpath = tests` (so `conftest` helpers import directly).
+- The host needs `pytest` and the app's Python dependencies. `requirements.txt` pins `httpx` and the app image's dependencies, but not `pytest`; there is no separate test requirements file. A few security tests (`tests/security/test_p4_ssrf_dns.py`) import `app.*` modules directly, so run pytest from the repo root with those dependencies installed.
+- Three tests are marked `docker` and skipped unless `GATEHOUSE_DOCKER_TESTS=1` (they restart or recreate containers): `test_restart_persists`, `test_env_override` (`tests/contract/test_runtime.py`) and `test_exactly_once_restart` (`tests/contract/test_p4_webhooks.py`).
+- Some tests touch the database through `docker compose exec -T db psql` (helper `psql()` in `tests/conftest.py`), so those need Docker available on the host.
+- The webhook receiver tests need the container started with `WEBHOOK_ALLOWED_HOSTS=host.docker.internal`, as the merge gate did. Compose also exposes `ORDER_HOLD_SECONDS`, `WEBHOOK_RETRY_BASE_SECONDS` and `APP_PORT` through `${VAR:-default}`.
+
+## What is in the suite
+
+Counted from the files (`def test_` functions) on `master` at commit `e0409bf`:
+
+| Folder | Files | Test functions | Content |
+|---|---|---|---|
+| `tests/contract/` | 19 | 180 | Spec rules by area: auth, orgs, events, orders, refunds, ledger, waitlist, check-in, teams, fees and tax, promo codes, transfers, seats, P4 webhooks, attendees and covers, pagination, runtime |
+| `tests/security/` | 11 | 40 | Tenancy and priority matrices, team visibility, SSRF, log privacy, P0 review regressions, token handling |
+| `tests/concurrency/` | 7 | 15 | Races on orders, refunds, waitlist, teams, promo codes, transfers, seats, imports |
+| **Total** | **37** | **235** | |
+
+The last full run collected more cases than functions (285) because several tests are parametrized (pagination variants, release modes, seat price modes, URL lists).
+
+### Last recorded gates
+
+| Gate | Result | Source |
+|---|---|---|
+| Merge of P4 and Addendum B (`ef79ba6`, 15:52) | **285 passed, 3 Docker-only skipped, 225.80 s**; `reconcile.sql` zero rows; app logs 25 lines, no errors, 500s or secrets | harness log, merge gate |
+| PB4 (`7a14e40`, 15:40) | 223 passed, 2 skipped, 130.27 s | harness log |
+| P4 branch integration (`c083df4`, 14:38) | 206 passed, 3 skipped, 277.27 s; the 3 Docker tests passed separately in 50.42 s (209 total) | harness log |
+
+The three Docker tests were last recorded as passing on the P4 branch before the merge. The final Codex review of `e0409bf` records a full run with Docker tests enabled on the merged `master`: **287 passed, 1 failed in 272.99 s** (the 1 is a test-isolation problem, not an app failure: `test_env_override` leaves an empty webhook allowlist that breaks a later webhook test; it passed alone). That record is in the working-tree copy of `harness/review-findings.md`. Per-phase counts are in [`../HARNESS.md`](../HARNESS.md#gate-table).
+
+## Concurrency tests and what each proves
+
+Numbers are the load the harness log records for each test.
+
+| Test | File | What it proves |
+|---|---|---|
+| `test_no_oversell_200_clients` | `tests/concurrency/test_orders_concurrency.py` | 200 buyers on quantity 50 sell exactly 50 (150 get `sold_out`); then 50 concurrent pays give 50 tickets and 50 ledger rows |
+| `test_idem_race` | same | 50 same-key creates give one order |
+| `test_double_pay_race` | same | 50 concurrent pays of one order give one 200 and one ledger row |
+| `test_concurrent_buy_pay_cancel_mix` | same | A mixed multi-line buy, pay and cancel run keeps counters and ledger consistent |
+| `test_ledger_invariant_load` | `tests/concurrency/test_p3_concurrency.py` | 4 bursts of 51 to 70 mixed buy, pay, refund, cancel and event-cancel requests over 3 events keep the ledger invariant |
+| `test_refund_overlap_race` | same | Overlapping refund races end with `reconcile.sql` at zero rows (the harness log records no failure) |
+| `test_waitlist_release_race` | same | 30 joins then 3 waves of 50 releases promote exactly one person per released unit, nobody twice |
+| `test_refund_idem_race` | `tests/contract/test_refunds.py` | A 50-way same-key refund race gives one refund and one ledger entry |
+| `test_checkin_race` | `tests/contract/test_cancel_checkin.py` | 50 same-code check-ins give exactly one 200 |
+| `test_last_owner_race`, `_mass_self_demotion`, `_mutual_delete` | `tests/contract/test_orgs.py` | Mutual demotion (10 rounds) and 50 owners demoting themselves never leave an org without an owner |
+| `test_team_tree_race`, `_depth`, `_storm` | `tests/concurrency/test_teams_concurrency.py` | 4 rounds of 25 A-under-B and B-under-A pairs give one winner and one `team_cycle` each; 25 depth races give exactly one winner; a 50-move random storm leaves the tree acyclic and at most 5 deep |
+| `test_promo_redemption_race` | `tests/concurrency/test_promo_concurrency.py` | 55 users on a max-5 code give exactly 5 orders; 3 users with 20 keys each get one order each; 10 copies of one key replay one 201; cancels and expiries never push redemptions above the max |
+| `test_transfer_races` | `tests/concurrency/test_transfer_concurrency.py` | 50 rounds each of transfer vs check-in, vs refund and vs transfer have exactly one winner; 50 parallel transfers of one ticket give one 200 |
+| `test_seat_overlap_race` | `tests/concurrency/test_seats_concurrency.py` | 25 overlapping pairs each for paid and free types, in opposite seat order: one winner per pair, no duplicate seat, no 500, no timeout |
+| `test_seat_same_claim_many_callers` | same | 50 callers claiming one seat: one winner |
+| `test_import_capacity_race` | `tests/concurrency/test_p4_import.py` | Two imports competing for the last unit never create partial tickets |
+| `test_login_rate_limit_concurrent` | `tests/security/test_review_p0.py` | Concurrent wrong guesses cannot exceed the login threshold |
+| `test_exactly_once_logical_concurrent_action` and `test_exactly_once_restart` | `tests/contract/test_p4_webhooks.py` | One logical delivery per subscribed webhook under concurrency and across a restart (the restart test needs `GATEHOUSE_DOCKER_TESTS=1`) |
+
+## `reconcile.sql` invariants in plain words
+
+`scripts/reconcile.sql` returns one row per violated invariant and nothing when the database is healthy. It was written by the builder, not the test-writer, because it needs the schema (decision 50). It has **30 checks**:
+
+**Inventory and waitlist**
+
+1. `sold_count` equals the number of non-void tickets of the ticket type.
+2. `held_count` equals the quantity in pending orders for the ticket type.
+3. A waitlist is never non-empty while units remain, for published events that have not started (DECISIONS P-8).
+4. A cancelled event has zero counters, no waitlist and no live tickets.
+
+**Ledger and money**
+
+5. Ledger `payment` total equals the `total_cents` of every order that was ever paid.
+6. Ledger `refund` total equals the sum of `refunded_cents` over void tickets.
+7. Every paid order with a total above 0 has exactly one payment entry.
+8. No payment entry exists for an unpaid or free order, and each payment equals its order's total.
+9. For every paid order and ticket type, the ticket count equals the item quantity.
+10. An order that was never paid has no tickets.
+
+**Teams**
+
+11. A team's depth is its parent's depth plus 1.
+12. No team is deeper than 5.
+
+**Refunds**
+
+13. A ticket is `void` if and only if it has `refunded_cents`.
+14. A refund's amount equals the sum of its tickets' `refunded_cents`.
+15. Every refund has exactly one matching ledger entry (same order, amount and refund id).
+16. Order status matches its tickets: `paid` has no void ticket, `refunded` has no live ticket, `partially_refunded` has both, and `pending`, `cancelled` and `expired` have none.
+17. No pending order exists on a cancelled event.
+
+**Pricing (Addendum B, fees and tax)**
+
+18. Order totals equal the sum of their items (subtotal, discount, fees, tax, total).
+19. Each ticket's price, fee and tax equal its order item's per-unit values (price minus discount).
+20. A complimentary ticket costs nothing (price, fee and tax are all 0).
+21. A refund's fee and tax parts equal the sum over its tickets (fees only for event cancellations).
+
+**Promo codes**
+
+22. A promo code's `redemptions` equals its active redemption rows.
+23. No active redemption sits on an expired or cancelled order.
+24. No released redemption sits on a pending or paid order.
+25. Every order with a promo code has a redemption row.
+
+**Seats**
+
+26. For a seated ticket type, the seat rows match the counters: total seats equal `quantity`, and held, sold and available seats equal `held_count`, `sold_count` and the rest.
+27. Every live seated ticket points to a sold seat of the same order, type and label.
+28. A seat that is not available has an order allocation, held seats belong to pending orders, and sold seats have a live ticket.
+29. A seated order item's quantity equals its allocated seats.
+30. A ticket has a seat if and only if its type is seated, and the seat matches the ticket's type and label.
+
+## Traceability summary
+
+The matrix in `docs/PLAN.md` section 8 (plus the P4 + B integration table) has **176 rows**. Counted by the phase column:
+
+| Phase | Rows | First to last | Notes |
+|---|---|---|---|
+| P0 Foundation | 13 | R1 to A8 | runtime contract, auth |
+| P1 Tenancy and catalogue | 21 | R7 to E13 | orgs, events, ticket types, public catalogue |
+| P2 Orders core | 27 | E14 to D25 | orders, idempotency, pay, expiry |
+| PA Teams (Addendum A) | 18 | TA1 to TA18 | includes TA12 and TA13 (extended at P3 and P4) |
+| P3 Money and queue | 27 | E9 to TA25 | refunds, ledger, waitlist, cancel, check-in, three team rows |
+| P4 Edge | 23 | F7 to TA22 | webhooks, attendees, CSV, covers, lead webhooks |
+| PB1 Fees and tax | 9 | FT1 to FT9 | |
+| PB2 Promo codes | 9 | PC1 to PC9 | |
+| PB3 Transfers | 8 | TR1 to TR8 | |
+| PB4 Reserved seats | 9 | ST1 to ST9 | |
+| P4 + B integration | 4 | MB1 to MB4 | transfer webhooks, seated CSV, attendees, export |
+| Cross-phase | 3 | R5, R6, R9 | priority, cross-tenant, pagination, applied to every route group added |
+| P5 Hardening | 5 | R10, D18, N1, N2, N3 | not built (below) |
+| **Total** | **176** | | |
+
+Row-to-test linkage, checked by matching the matrix's test names against the `def test_` names in `tests/`:
+
+- **156 of 176** rows name a test that exists with exactly that function name.
+- **15 P4 rows** are covered by differently named tests written on the P4 branch: C4 and C5 (`test_import_valid_and_attendee_search`), C10 and C12 (`test_cover_sniff_serve_replace`), C11 (`test_cover_limit_and_draft_private`), H2 to H4 (`test_payload_signature_and_deliveries_list`), H5 (`test_async_delivery_timeout`), H6 (`test_retry_schedule_no_redirects`), H8 and H9 (`test_url_scheme_ssrf_matrix`, plus the `test_ssrf_*` security tests), H10 (`test_allowed_hosts_exact_case_insensitive`), TA21 and TA22 (`test_lead_webhooks_crud_and_filtering`).
+- **5 P5 rows have no test:** R10 (`test_fuzz_no_500`), D18 (`test_card_not_persisted`), N1 (`scripts/load.py`, which does not exist), N2 (`test_no_secrets_in_logs`) and N3 (gitleaks). The harness log shows P5 was not run. Partial coverage exists elsewhere (`test_webhook_query_token_absent_from_logs`, `test_errors_do_not_echo_input`, `test_no_hardcoded_db_credentials`), but those rows are not closed.
+- R5, R6 and R9 are applied as matrices over each route group: teams (7 routes), P3 (6 routes), promo (3), transfers (2), seat map (1), through `test_error_priority_matrix*`, `test_cross_tenant_404_matrix*` and the `test_pagination_*` family.
+
+Matrix rows are "rules covered", not "assertions": a row can be covered by one test with many assertions. Final harness numbers (rules with a test, p95 latency at 50 clients, Schemathesis server errors) are **not measured**; the log's "Final numbers" section is unfilled.
