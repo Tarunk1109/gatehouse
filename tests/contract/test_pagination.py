@@ -181,6 +181,10 @@ BUILDERS = {
 @pytest.mark.parametrize("which", list(BUILDERS))
 def test_pagination_contract(client, which):
     path, headers, base_params, expected, key = BUILDERS[which](client)
+    _assert_pagination_contract(client, which, path, headers, base_params, expected, key)
+
+
+def _assert_pagination_contract(client, which, path, headers, base_params, expected, key):
     assert len(expected) == N_ITEMS
 
     def get(**params):
@@ -273,3 +277,102 @@ def test_pagination_small_lists(client):
     assert assert_page(client.get("/api/orgs", headers=auth(fresh))) == {"items": [], "next_cursor": None}
     assert assert_page(client.get("/api/orgs", params={"limit": 1}, headers=auth(fresh))) == \
         {"items": [], "next_cursor": None}
+
+
+# --------------------------------------------------------------------------
+# R9 for the P2 lists: /me/orders, /me/tickets, /orgs/{id}/orders
+# --------------------------------------------------------------------------
+
+from conftest import (  # noqa: E402
+    cancel_order,
+    create_order,
+    lines,
+    paid_order,
+    sale_event,
+)
+
+
+def _build_me_orders(client):
+    _, tok, org = owner_with_org(client)
+    ev, (tt,) = sale_event(client, tok, org["id"], [{"price_cents": 100, "quantity": 1000}])
+    _, b_tok = register_user(client)
+    _, other_tok = register_user(client)
+    ids = []
+    for i in range(N_ITEMS):
+        o = create_order(client, b_tok, ev["id"], lines((tt, 1 + i % 3)))["order"]
+        ids.append(o["id"])
+        if i % 20 == 0:
+            assert cancel_order(client, b_tok, o["id"]).status_code == 200
+        if i == 50:
+            create_order(client, other_tok, ev["id"], lines((tt, 1)))  # never listed
+    return "/api/me/orders", auth(b_tok), {}, ids, lambda item: item["id"]
+
+
+def _build_me_tickets(client):
+    _, tok, org = owner_with_org(client)
+    ev, (free, paid) = sale_event(client, tok, org["id"], [
+        {"name": "Free", "price_cents": 0, "quantity": 1000, "max_per_order": 1000},
+        {"name": "Paid", "price_cents": 250, "quantity": 1000, "max_per_order": 1000},
+    ])
+    _, b_tok = register_user(client)
+    _, other_tok = register_user(client)
+    first = create_order(client, b_tok, ev["id"], lines((free, 60)))["tickets"]
+    create_order(client, other_tok, ev["id"], lines((free, 5)))  # never listed
+    second = paid_order(client, b_tok, ev["id"], lines((paid, 41)))["tickets"]
+    tickets = first + second
+    assert len(tickets) == N_ITEMS
+    return "/api/me/tickets", auth(b_tok), {}, [t["id"] for t in tickets], lambda item: item["id"]
+
+
+def _build_org_orders(client):
+    _, tok, org = owner_with_org(client)
+    _, s_tok = new_member(client, tok, org["id"], "staff")
+    e1, (t1,) = sale_event(client, tok, org["id"], [{"price_cents": 100, "quantity": 1000}])
+    e2, (t2,) = sale_event(client, tok, org["id"], [{"price_cents": 0, "quantity": 1000}])
+    _, x_tok, org_x = owner_with_org(client)
+    ex, (tx,) = sale_event(client, x_tok, org_x["id"], [{"price_cents": 100, "quantity": 100}])
+    buyers = [register_user(client)[1] for _ in range(3)]
+    ids = []
+    for i in range(N_ITEMS):
+        ev, tt = ((e1, t1), (e2, t2))[i % 2]
+        ids.append(create_order(client, buyers[i % 3], ev["id"], lines((tt, 1)))["order"]["id"])
+        if i == 30:
+            create_order(client, buyers[0], ex["id"], lines((tx, 1)))  # other org: never listed
+    return f"/api/orgs/{org['id']}/orders", auth(s_tok), {}, ids, lambda item: item["id"]
+
+
+ORDER_BUILDERS = {
+    "me_orders": _build_me_orders,
+    "me_tickets": _build_me_tickets,
+    "org_orders": _build_org_orders,
+}
+
+
+@pytest.mark.parametrize("which", list(ORDER_BUILDERS))
+def test_pagination_contract_orders(client, which):
+    path, headers, base_params, expected, key = ORDER_BUILDERS[which](client)
+    _assert_pagination_contract(client, which, path, headers, base_params, expected, key)
+
+
+def test_pagination_small_lists_orders(client):
+    _, tok, org = owner_with_org(client)
+    ev, (tt,) = sale_event(client, tok, org["id"], [{"price_cents": 0, "quantity": 10}])
+    _, b_tok = register_user(client)
+    o = create_order(client, b_tok, ev["id"], lines((tt, 1)))
+    _, fresh = register_user(client)
+    cases = [
+        ("/api/me/orders", auth(b_tok), [o["order"]["id"]]),
+        ("/api/me/tickets", auth(b_tok), [o["tickets"][0]["id"]]),
+        (f"/api/orgs/{org['id']}/orders", auth(tok), [o["order"]["id"]]),
+        ("/api/me/orders", auth(fresh), []),
+        ("/api/me/tickets", auth(fresh), []),
+    ]
+    for path, headers, expected in cases:
+        for limit in (None, 1, 100):
+            q = {} if limit is None else {"limit": limit}
+            body = assert_page(client.get(path, params=q, headers=headers))
+            assert [i["id"] for i in body["items"]] == expected, (path, body)
+            assert body["next_cursor"] is None, (path, limit, body)
+            _check_formats(body, path)
+        assert_error(client.get(path, params={"limit": 0}, headers=headers), 400, "validation_error")
+        assert_error(client.get(path, params={"cursor": "bogus"}, headers=headers), 400, "validation_error")

@@ -1,0 +1,329 @@
+"""Orders: create (T1), pay (T2), cancel (T3), expire (T4) and reads.
+
+Lock order (CLAUDE.md rule 5, PLAN §4.2): idempotency key insert > event
+FOR SHARE > order FOR NO KEY UPDATE > ticket types (id asc) > inserts. Every
+state decision uses the database clock (`now()`), never Python's.
+
+Functions that must commit before answering with an error (expire inline, then
+409) return the ApiError instead of raising it; the route returns it as is.
+"""
+import json
+
+from sqlalchemy.engine import Connection
+
+from app import serializers
+from app.core.db import all_rows, execute, one
+from app.core.errors import ApiError, conflict, not_found, validation
+from app.core.security import new_ticket_code, sha256_hex
+from app.inventory import service as inventory
+from app.ledger import service as ledger
+from app.settings import settings
+from app.webhooks.outbox import emit
+
+APPROVED_CARD = "4242424242424242"
+DECLINED_CARD = "4000000000000002"
+
+
+# ---------------------------------------------------------------- reads
+
+def load_order(db: Connection, order_id) -> dict | None:
+    """Unlocked, by id. Callers decide visibility (buyer or org member)."""
+    return one(
+        db,
+        "SELECT id, seq, user_id, event_id, org_id, total_cents, status, expires_at, paid_at,"
+        " card_last4, created_at FROM orders WHERE id = :id",
+        id=order_id,
+    )
+
+
+def load_items(db: Connection, order_ids: list) -> dict[str, list[dict]]:
+    """{order_id_str: [items in ticket type creation order]} for a page of orders (no N+1)."""
+    out: dict[str, list[dict]] = {str(i): [] for i in order_ids}
+    if not order_ids:
+        return out
+    rows = all_rows(
+        db,
+        "SELECT oi.order_id, oi.ticket_type_id, oi.quantity, oi.unit_price_cents"
+        " FROM order_items oi JOIN ticket_types tt ON tt.id = oi.ticket_type_id"
+        " WHERE oi.order_id = ANY(CAST(:ids AS uuid[]))"
+        " ORDER BY oi.order_id, tt.seq",
+        ids=[str(i) for i in order_ids],
+    )
+    for r in rows:
+        out[str(r["order_id"])].append(r)
+    return out
+
+
+def load_tickets(db: Connection, order_id) -> list[dict]:
+    return all_rows(
+        db,
+        "SELECT id, seq, order_id, event_id, ticket_type_id, holder_email, holder_name, code,"
+        " price_cents, status, checked_in_at, created_at"
+        " FROM tickets WHERE order_id = :o ORDER BY seq",
+        o=order_id,
+    )
+
+
+def detail(db: Connection, order: dict) -> dict:
+    items = load_items(db, [order["id"]])[str(order["id"])]
+    return serializers.order_detail(order, items, load_tickets(db, order["id"]))
+
+
+# ---------------------------------------------------------------- shared steps
+
+def _lines(items: list[dict]) -> dict[str, int]:
+    return {str(i["ticket_type_id"]): int(i["quantity"]) for i in items}
+
+
+def issue_tickets(db: Connection, order: dict, items: list[dict], holder_email: str,
+                  holder_name: str) -> None:
+    """One ticket per unit, price snapshot from the order item, codes of 192 random bits."""
+    for item in items:
+        codes = [new_ticket_code() for _ in range(int(item["quantity"]))]
+        execute(
+            db,
+            "INSERT INTO tickets (org_id, event_id, ticket_type_id, order_id, holder_email,"
+            " holder_name, code, price_cents)"
+            " SELECT :org, :e, :tt, :o, :em, :nm, u.c, :p"
+            " FROM unnest(CAST(:codes AS text[])) WITH ORDINALITY AS u(c, n) ORDER BY u.n",
+            org=order["org_id"], e=order["event_id"], tt=item["ticket_type_id"], o=order["id"],
+            em=holder_email, nm=holder_name, p=item["unit_price_cents"], codes=codes,
+        )
+
+
+def _lock_for_action(db: Connection, order_id) -> dict:
+    """T2/T3 lock sequence: event FOR SHARE, then the order. Adds `overdue` (DB clock)."""
+    current = load_order(db, order_id)
+    if current is None:
+        raise not_found()
+    one(db, "SELECT id FROM events WHERE id = :e FOR SHARE", e=current["event_id"])
+    order = one(
+        db,
+        "SELECT id, seq, user_id, event_id, org_id, total_cents, status, expires_at, paid_at,"
+        " card_last4, created_at,"
+        " (expires_at IS NOT NULL AND expires_at <= now()) AS overdue"
+        " FROM orders WHERE id = :id FOR NO KEY UPDATE",
+        id=order_id,
+    )
+    if order is None:
+        raise not_found()
+    return order
+
+
+def _end_pending(db: Connection, order: dict, status: str) -> dict:
+    """Locked pending order -> expired or cancelled; its held units are released."""
+    items = load_items(db, [order["id"]])[str(order["id"])]
+    lines = _lines(items)
+    tts = inventory.lock_ticket_types(db, lines.keys())
+    if status == "expired":
+        execute(db, "UPDATE orders SET status = 'expired' WHERE id = :id", id=order["id"])
+    else:
+        execute(db, "UPDATE orders SET status = 'cancelled' WHERE id = :id", id=order["id"])
+    inventory.release(db, tts, lines, sold=False)
+    return load_order(db, order["id"])
+
+
+# ---------------------------------------------------------------- T1 create
+
+def _fingerprint(event_id: str, lines: dict[str, int]) -> str:
+    merged = ",".join(f"{tt}:{qty}" for tt, qty in sorted(lines.items()))
+    return sha256_hex(f"order|{event_id}|{merged}")
+
+
+def _load_key(db: Connection, user_id, key: str) -> dict | None:
+    return one(
+        db,
+        "SELECT fingerprint, response_status, response_body FROM idempotency_keys"
+        " WHERE user_id = :u AND key = :k",
+        u=user_id, k=key,
+    )
+
+
+def _on_sale(tt: dict, now) -> bool:
+    if tt["sales_start"] is not None and now < tt["sales_start"]:
+        return False
+    if tt["sales_end"] is not None and now >= tt["sales_end"]:
+        return False
+    return True
+
+
+def create_order(db: Connection, user: dict, event_id: str, key: str,
+                 lines: dict[str, int]) -> tuple[int, dict]:
+    """PLAN §4.2 T1 steps 3-12. Returns (status, body); a replay returns the stored pair."""
+    # 3-4. Fingerprint, then look for a committed twin.
+    fp = _fingerprint(event_id, lines)
+    stored = _load_key(db, user["id"], key)
+    key_conflict = False
+    if stored is not None:
+        if stored["fingerprint"] == fp:
+            return stored["response_status"], stored["response_body"]
+        key_conflict = True
+
+    # 5. Ticket types unlocked: membership in this event and max_per_order (400s).
+    found = all_rows(
+        db,
+        "SELECT id, max_per_order FROM ticket_types"
+        " WHERE event_id = :e AND id = ANY(CAST(:ids AS uuid[]))",
+        e=event_id, ids=sorted(lines),
+    )
+    if len(found) != len(lines):
+        raise validation("items: ticket type does not belong to this event")
+    for tt in found:
+        if lines[str(tt["id"])] > tt["max_per_order"]:
+            raise ApiError(400, "max_per_order_exceeded")
+
+    # 6. Same key, different body.
+    if key_conflict:
+        raise conflict("idempotency_conflict")
+
+    # 7. Claim the key. A concurrent twin makes this wait, then return no row.
+    claimed = one(
+        db,
+        "INSERT INTO idempotency_keys (user_id, key, fingerprint) VALUES (:u, :k, :f)"
+        " ON CONFLICT DO NOTHING RETURNING key",
+        u=user["id"], k=key, f=fp,
+    )
+    if claimed is None:
+        stored = _load_key(db, user["id"], key)
+        if stored is not None and stored["fingerprint"] == fp:
+            return stored["response_status"], stored["response_body"]
+        raise conflict("idempotency_conflict")
+
+    # 8. Event FOR SHARE: a concurrent cancel cannot slip past this order.
+    event = one(
+        db,
+        "SELECT id, org_id, status, starts_at <= now() AS started, now() AS db_now"
+        " FROM events WHERE id = :id FOR SHARE",
+        id=event_id,
+    )
+    if event is None or event["status"] != "published":
+        raise not_found()
+
+    # 9. Sales close at event start.
+    if event["started"]:
+        raise conflict("sales_closed")
+
+    # 10. Lock ticket types in id order; per-line windows on the locked rows, then capacity.
+    tts = inventory.lock_ticket_types(db, lines.keys())
+    if any(not _on_sale(tts[tt_id], event["db_now"]) for tt_id in lines):
+        raise conflict("sales_closed")
+    total = sum(tts[tt_id]["price_cents"] * qty for tt_id, qty in lines.items())
+    free = total == 0
+    inventory.reserve(db, tts, lines, paid=free)
+
+    # 11. Pending order with a hold, or a free order paid on the spot.
+    if free:
+        row = one(
+            db,
+            "INSERT INTO orders (user_id, event_id, org_id, total_cents, status, paid_at,"
+            " idempotency_key) VALUES (:u, :e, :org, 0, 'paid', now(), :k) RETURNING id",
+            u=user["id"], e=event_id, org=event["org_id"], k=key,
+        )
+    else:
+        row = one(
+            db,
+            "INSERT INTO orders (user_id, event_id, org_id, total_cents, status, expires_at,"
+            " idempotency_key) VALUES (:u, :e, :org, :t, 'pending',"
+            " now() + make_interval(secs => CAST(:hold AS double precision)), :k) RETURNING id",
+            u=user["id"], e=event_id, org=event["org_id"], t=total,
+            hold=settings.order_hold_seconds, k=key,
+        )
+    for tt_id in sorted(lines, key=lambda t: tts[t]["seq"]):
+        execute(
+            db,
+            "INSERT INTO order_items (order_id, ticket_type_id, quantity, unit_price_cents)"
+            " VALUES (:o, :tt, :q, :p)",
+            o=row["id"], tt=tt_id, q=lines[tt_id], p=tts[tt_id]["price_cents"],
+        )
+    order = load_order(db, row["id"])
+    items = load_items(db, [order["id"]])[str(order["id"])]
+    if free:
+        issue_tickets(db, order, items, user["email"], user["name"])
+        emit(db, order["org_id"], "order.paid", {"order": serializers.order(order, items)})
+    body = serializers.order_detail(order, items, load_tickets(db, order["id"]))
+
+    # 12. Snapshot for replays; it commits with the order or not at all.
+    execute(
+        db,
+        "UPDATE idempotency_keys SET response_status = 201, response_body = CAST(:b AS jsonb)"
+        " WHERE user_id = :u AND key = :k",
+        b=json.dumps(body, separators=(",", ":")), u=user["id"], k=key,
+    )
+    return 201, body
+
+
+# ---------------------------------------------------------------- T2 pay
+
+def pay(db: Connection, user: dict, order_id, card_number: str) -> dict | ApiError:
+    """Card value already validated (one of the two test cards)."""
+    order = _lock_for_action(db, order_id)
+    if order["status"] != "pending":
+        raise conflict("invalid_order_state")
+    if order["overdue"]:
+        _end_pending(db, order, "expired")
+        return conflict("invalid_order_state")  # returned: the expiry commits first
+    if card_number == DECLINED_CARD:
+        raise ApiError(402, "payment_declined")  # raised: nothing is written
+
+    items = load_items(db, [order["id"]])[str(order["id"])]
+    lines = _lines(items)
+    tts = inventory.lock_ticket_types(db, lines.keys())
+    inventory.confirm(db, tts, lines)
+    execute(
+        db,
+        "UPDATE orders SET status = 'paid', paid_at = now(), card_last4 = :l4 WHERE id = :id",
+        l4=card_number[-4:], id=order["id"],
+    )
+    order = load_order(db, order["id"])
+    issue_tickets(db, order, items, user["email"], user["name"])
+    if order["total_cents"] > 0:
+        ledger.append(db, order["org_id"], order["id"], "payment", order["total_cents"])
+    emit(db, order["org_id"], "order.paid", {"order": serializers.order(order, items)})
+    return serializers.order_detail(order, items, load_tickets(db, order["id"]))
+
+
+# ---------------------------------------------------------------- T3 cancel
+
+def cancel(db: Connection, order_id) -> dict | ApiError:
+    order = _lock_for_action(db, order_id)
+    if order["status"] != "pending":
+        raise conflict("invalid_order_state")
+    if order["overdue"]:
+        _end_pending(db, order, "expired")
+        return conflict("invalid_order_state")
+    order = _end_pending(db, order, "cancelled")
+    items = load_items(db, [order["id"]])[str(order["id"])]
+    return {"order": serializers.order(order, items)}
+
+
+# ---------------------------------------------------------------- T4 expire
+
+def due_order_ids(db: Connection, limit: int = 200) -> list:
+    rows = all_rows(
+        db,
+        "SELECT id FROM orders WHERE status = 'pending' AND expires_at <= now()"
+        " ORDER BY expires_at LIMIT :lim",
+        lim=limit,
+    )
+    return [r["id"] for r in rows]
+
+
+def expire_due(db: Connection, order_id) -> bool:
+    """Sweeper step for one order. Skips anything locked; re-checks after locking."""
+    current = load_order(db, order_id)
+    if current is None:
+        return False
+    if one(db, "SELECT id FROM events WHERE id = :e FOR SHARE SKIP LOCKED",
+           e=current["event_id"]) is None:
+        return False
+    order = one(
+        db,
+        "SELECT id, org_id, event_id, status,"
+        " (expires_at IS NOT NULL AND expires_at <= now()) AS overdue"
+        " FROM orders WHERE id = :id FOR NO KEY UPDATE SKIP LOCKED",
+        id=order_id,
+    )
+    if order is None or order["status"] != "pending" or not order["overdue"]:
+        return False
+    _end_pending(db, order, "expired")
+    return True

@@ -453,3 +453,202 @@ def register_many(n: int, workers: int = 4) -> list[tuple[dict, str]]:
         with new_client() as c:
             return register_user(c)
     return map_threads(one, list(range(n)), workers=workers)
+
+
+# --------------------------------------------------------------------------
+# P2: orders core helpers
+# --------------------------------------------------------------------------
+
+GOOD_CARD = "4242424242424242"
+DECLINED_CARD = "4000000000000002"
+ORDER_KEYS = {
+    "id", "event_id", "user_id", "status", "items", "total_cents", "expires_at",
+    "paid_at", "card_last4", "created_at",
+}
+ORDER_ITEM_KEYS = {"ticket_type_id", "quantity", "unit_price_cents"}
+TICKET_KEYS = {
+    "id", "order_id", "event_id", "ticket_type_id", "holder_email", "holder_name",
+    "code", "price_cents", "status", "checked_in_at", "created_at",
+}
+ORDER_STATUSES = {"pending", "paid", "cancelled", "expired", "partially_refunded", "refunded"}
+CODE_RE = re.compile(r"^[A-Za-z0-9_-]{22,}$")
+ORDER_HOLD_SECONDS = int(os.environ.get("ORDER_HOLD_SECONDS", "600"))
+
+# Events used for selling start far in the future so the sales window is open
+# whatever the wall clock says; already-started events use these past times.
+FUTURE_EVENT = {"starts_at_local": "2030-06-01T19:00", "ends_at_local": "2030-06-01T22:00"}
+PAST_EVENT = {"timezone": "UTC", "starts_at_local": "2020-01-01T10:00",
+              "ends_at_local": "2020-01-01T12:00"}
+
+
+def idem_key(prefix: str = "k") -> str:
+    return f"{prefix}-{uuid.uuid4().hex}"
+
+
+def lines(*pairs) -> list[dict]:
+    """lines((tt, 2), (tt_id, 1)) -> [{"ticket_type_id": ..., "quantity": ...}, ...].
+
+    Each tt may be a ticket type object or an id string.
+    """
+    out = []
+    for tt, q in pairs:
+        out.append({"ticket_type_id": tt["id"] if isinstance(tt, dict) else tt, "quantity": q})
+    return out
+
+
+def post_order(client: httpx.Client, token: str | None, event_id: str, items,
+               key: str | bytes | None = "auto", body=None) -> httpx.Response:
+    """POST /api/events/{id}/orders. key="auto" sends a fresh key, None sends none."""
+    headers = auth(token) if token else {}
+    if key == "auto":
+        key = idem_key()
+    if key is not None:
+        headers["Idempotency-Key"] = key
+    payload = {"items": items} if body is None else body
+    return client.post(f"/api/events/{event_id}/orders", json=payload, headers=headers)
+
+
+def create_order(client: httpx.Client, token: str, event_id: str, items,
+                 key: str | None = "auto") -> dict:
+    """Create an order and return the 201 body {order, tickets}."""
+    r = post_order(client, token, event_id, items, key=key)
+    assert r.status_code == 201, f"create order failed: {r.status_code} {r.text}"
+    return r.json()
+
+
+def pay_order(client: httpx.Client, token: str | None, order_id: str,
+              card=GOOD_CARD) -> httpx.Response:
+    headers = auth(token) if token else {}
+    return client.post(f"/api/orders/{order_id}/pay", json={"card_number": card}, headers=headers)
+
+
+def cancel_order(client: httpx.Client, token: str | None, order_id: str) -> httpx.Response:
+    headers = auth(token) if token else {}
+    return client.post(f"/api/orders/{order_id}/cancel", headers=headers)
+
+
+def get_order(client: httpx.Client, token: str | None, order_id: str) -> httpx.Response:
+    headers = auth(token) if token else {}
+    return client.get(f"/api/orders/{order_id}", headers=headers)
+
+
+def paid_order(client: httpx.Client, token: str, event_id: str, items) -> dict:
+    """Create and pay an order; return the pay body {order, tickets}."""
+    oid = create_order(client, token, event_id, items)["order"]["id"]
+    r = pay_order(client, token, oid)
+    assert r.status_code == 200, f"pay failed: {r.status_code} {r.text}"
+    return r.json()
+
+
+def assert_order_shape(order, status: str | None = None, event_id: str | None = None,
+                       user_id: str | None = None) -> None:
+    assert isinstance(order, dict) and set(order.keys()) == ORDER_KEYS, (
+        f"order keys must be {ORDER_KEYS}: {order!r}"
+    )
+    assert isinstance(order["id"], str) and UUID4_RE.match(order["id"]), order
+    assert order["status"] in ORDER_STATUSES, order
+    assert_int(order["total_cents"], "total_cents")
+    assert isinstance(order["items"], list) and order["items"], order
+    for it in order["items"]:
+        assert isinstance(it, dict) and set(it.keys()) == ORDER_ITEM_KEYS, f"bad item {it!r}"
+        assert isinstance(it["ticket_type_id"], str)
+        assert_int(it["quantity"], "quantity")
+        assert_int(it["unit_price_cents"], "unit_price_cents")
+    assert order["total_cents"] == sum(i["quantity"] * i["unit_price_cents"] for i in order["items"]), order
+    for k in ("expires_at", "paid_at"):
+        if order[k] is not None:
+            assert_ts(order[k])
+    assert order["card_last4"] is None or isinstance(order["card_last4"], str), order
+    assert_ts(order["created_at"])
+    if status is not None:
+        assert order["status"] == status, order
+    if event_id is not None:
+        assert order["event_id"] == event_id, order
+    if user_id is not None:
+        assert order["user_id"] == user_id, order
+
+
+def assert_ticket_shape(ticket, order_id: str | None = None, holder: dict | None = None) -> None:
+    assert isinstance(ticket, dict) and set(ticket.keys()) == TICKET_KEYS, (
+        f"ticket keys must be {TICKET_KEYS}: {ticket!r}"
+    )
+    assert isinstance(ticket["id"], str) and UUID4_RE.match(ticket["id"]), ticket
+    assert isinstance(ticket["code"], str) and CODE_RE.match(ticket["code"]), ticket
+    assert ticket["status"] in ("valid", "void", "checked_in"), ticket
+    assert_int(ticket["price_cents"], "price_cents")
+    if ticket["checked_in_at"] is not None:
+        assert_ts(ticket["checked_in_at"])
+    assert_ts(ticket["created_at"])
+    if order_id is not None:
+        assert ticket["order_id"] == order_id, ticket
+    if holder is not None:
+        assert ticket["holder_email"] == holder["email"], ticket
+        assert ticket["holder_name"] == holder["name"], ticket
+
+
+def sale_event(client: httpx.Client, token: str, org_id: str, tts: list[dict] | None = None,
+               **event_overrides) -> tuple[dict, list[dict]]:
+    """Create an event (default: far future) with the given ticket types, publish it.
+
+    Returns (event, [ticket_type, ...]) with ticket types in creation order.
+    """
+    ev = create_event(client, token, org_id, **{**FUTURE_EVENT, **event_overrides})
+    made = [create_ticket_type(client, token, org_id, ev["id"], **spec) for spec in (tts or [{}])]
+    return publish(client, token, org_id, ev["id"]), made
+
+
+def public_remaining(client: httpx.Client, event_id: str) -> dict:
+    """{ticket_type_id: remaining} from the public event detail."""
+    r = client.get(f"/api/events/{event_id}")
+    assert r.status_code == 200, f"public detail: {r.status_code} {r.text}"
+    return {t["id"]: t["remaining"] for t in r.json()["ticket_types"]}
+
+
+def member_remaining(client: httpx.Client, token: str, org_id: str, event_id: str) -> dict:
+    """{ticket_type_id: remaining} from the member event detail."""
+    r = client.get(f"/api/orgs/{org_id}/events/{event_id}", headers=auth(token))
+    assert r.status_code == 200, f"member detail: {r.status_code} {r.text}"
+    return {t["id"]: t["remaining"] for t in r.json()["ticket_types"]}
+
+
+def _uuid_lit(value: str) -> str:
+    assert UUID4_RE.match(value), f"not a uuid: {value!r}"
+    return sql_literal(value)
+
+
+def ledger_rows(order_id: str) -> list[tuple[str, int]]:
+    """[(type, amount_cents), ...] ledger entries for one order, from the DB."""
+    out = psql(f"SELECT type, amount_cents FROM ledger_entries WHERE order_id = {_uuid_lit(order_id)} "
+               "ORDER BY type, amount_cents")
+    rows = []
+    for line in out.splitlines():
+        if line.strip():
+            t, a = line.split("|")
+            rows.append((t, int(a)))
+    return rows
+
+
+def db_ticket_count(order_id: str) -> int:
+    return int(psql(f"SELECT count(*) FROM tickets WHERE order_id = {_uuid_lit(order_id)}").strip())
+
+
+def backdate_order(order_id: str) -> None:
+    """Move an order's expires_at into the past (instead of waiting the hold out)."""
+    out = psql(f"UPDATE orders SET expires_at = now() - interval '1 second' "
+               f"WHERE id = {_uuid_lit(order_id)}")
+    assert "UPDATE 1" in out, out
+
+
+def reconcile_rows() -> list[str]:
+    """Run scripts/reconcile.sql in the db container; return the non-empty output lines.
+
+    Zero rows means the ledger and inventory invariants hold.
+    """
+    sql = (REPO_ROOT / "scripts" / "reconcile.sql").read_text()
+    r = subprocess.run(
+        ["docker", "compose", "exec", "-T", "db", "psql", "-U", "gatehouse", "-d", "gatehouse",
+         "-At", "-v", "ON_ERROR_STOP=1"],
+        input=sql, cwd=REPO_ROOT, capture_output=True, text=True, timeout=120,
+    )
+    assert r.returncode == 0, f"reconcile.sql failed ({r.returncode}): {r.stderr.strip()[:1000]}"
+    return [line for line in r.stdout.splitlines() if line.strip()]

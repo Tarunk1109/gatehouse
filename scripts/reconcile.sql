@@ -1,0 +1,75 @@
+-- Ledger and inventory invariants (PLAN §4.7). Zero rows means healthy.
+-- Run: docker compose exec -T db psql -U gatehouse -d gatehouse < scripts/reconcile.sql
+-- Each row names the violated check and the offending resource.
+
+WITH
+tt_actual AS (
+    SELECT tt.id,
+           tt.quantity,
+           tt.sold_count,
+           tt.held_count,
+           (SELECT count(*) FROM tickets t
+             WHERE t.ticket_type_id = tt.id AND t.status <> 'void') AS live_tickets,
+           (SELECT coalesce(sum(oi.quantity), 0) FROM order_items oi
+              JOIN orders o ON o.id = oi.order_id
+             WHERE oi.ticket_type_id = tt.id AND o.status = 'pending') AS pending_qty,
+           (SELECT count(*) FROM waitlist_entries w WHERE w.ticket_type_id = tt.id) AS waiting
+      FROM ticket_types tt
+),
+org_ledger AS (
+    SELECT o.id AS org_id,
+           (SELECT coalesce(sum(amount_cents), 0) FROM ledger_entries l
+             WHERE l.org_id = o.id AND l.type = 'payment') AS gross,
+           (SELECT coalesce(sum(amount_cents), 0) FROM ledger_entries l
+             WHERE l.org_id = o.id AND l.type = 'refund') AS refunded,
+           (SELECT coalesce(sum(total_cents), 0) FROM orders x
+             WHERE x.org_id = o.id AND x.paid_at IS NOT NULL) AS paid_total,
+           (SELECT coalesce(sum(price_cents), 0) FROM tickets t
+             WHERE t.org_id = o.id AND t.refund_id IS NOT NULL) AS refunded_tickets
+      FROM organizations o
+)
+SELECT 'sold_count <> live tickets' AS check, id::text AS subject,
+       format('sold=%s tickets=%s', sold_count, live_tickets) AS detail
+  FROM tt_actual WHERE sold_count <> live_tickets
+UNION ALL
+SELECT 'held_count <> pending quantity', id::text,
+       format('held=%s pending=%s', held_count, pending_qty)
+  FROM tt_actual WHERE held_count <> pending_qty
+UNION ALL
+SELECT 'waitlist non-empty while units remain', id::text,
+       format('remaining=%s waiting=%s', quantity - sold_count - held_count, waiting)
+  FROM tt_actual WHERE waiting > 0 AND quantity - sold_count - held_count > 0
+UNION ALL
+SELECT 'ledger gross <> paid order totals', org_id::text,
+       format('gross=%s paid=%s', gross, paid_total)
+  FROM org_ledger WHERE gross <> paid_total
+UNION ALL
+SELECT 'ledger refunded <> refunded ticket prices', org_id::text,
+       format('refunded=%s tickets=%s', refunded, refunded_tickets)
+  FROM org_ledger WHERE refunded <> refunded_tickets
+UNION ALL
+SELECT 'paid order without exactly one payment entry', o.id::text,
+       format('entries=%s total=%s', count(l.id), o.total_cents)
+  FROM orders o
+  LEFT JOIN ledger_entries l ON l.order_id = o.id AND l.type = 'payment'
+ WHERE o.paid_at IS NOT NULL AND o.total_cents > 0
+ GROUP BY o.id, o.total_cents
+HAVING count(l.id) <> 1
+UNION ALL
+SELECT 'payment entry for an unpaid or free order', l.order_id::text,
+       format('amount=%s', l.amount_cents)
+  FROM ledger_entries l JOIN orders o ON o.id = l.order_id
+ WHERE l.type = 'payment' AND (o.paid_at IS NULL OR o.total_cents = 0 OR l.amount_cents <> o.total_cents)
+UNION ALL
+SELECT 'ticket count <> item quantity on a paid order', oi.order_id::text,
+       format('tt=%s quantity=%s tickets=%s', oi.ticket_type_id,  oi.quantity,
+              (SELECT count(*) FROM tickets t
+                WHERE t.order_id = oi.order_id AND t.ticket_type_id = oi.ticket_type_id))
+  FROM order_items oi JOIN orders o ON o.id = oi.order_id
+ WHERE o.paid_at IS NOT NULL
+   AND oi.quantity <> (SELECT count(*) FROM tickets t
+                        WHERE t.order_id = oi.order_id AND t.ticket_type_id = oi.ticket_type_id)
+UNION ALL
+SELECT 'tickets on an order that was never paid', o.id::text, o.status
+  FROM orders o
+ WHERE o.paid_at IS NULL AND EXISTS (SELECT 1 FROM tickets t WHERE t.order_id = o.id);

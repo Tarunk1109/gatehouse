@@ -341,3 +341,196 @@ def test_cross_tenant_404_matrix(client):
     b_members = assert_page(client.get(f"/api/orgs/{bid}/members", headers=auth(x_tok)))["items"]
     assert [m["user"]["id"] for m in b_members] == [t["outsider"]["id"]]
     assert b_detail == b_before
+
+
+# --------------------------------------------------------------------------
+# R5 / R6 for the P2 order routes
+# --------------------------------------------------------------------------
+
+from conftest import (  # noqa: E402
+    DECLINED_CARD,
+    GOOD_CARD,
+    create_order,
+    get_order,
+    idem_key,
+    lines,
+    paid_order,
+    post_order,
+    public_remaining,
+    sale_event,
+)
+
+
+def _p2_routes(event_id, order_id, org_id):
+    """Every authenticated P2 route as (method, path, has_body). Lists carry ?limit=0."""
+    e, o, g = event_id, order_id, org_id
+    return [
+        ("POST", f"/api/events/{e}/orders", True),
+        ("POST", f"/api/orders/{o}/pay", True),
+        ("POST", f"/api/orders/{o}/cancel", False),
+        ("GET", f"/api/orders/{o}", False),
+        ("GET", "/api/me/orders?limit=0", False),
+        ("GET", "/api/me/tickets?limit=0", False),
+        ("GET", f"/api/orgs/{g}/orders?limit=0", False),
+    ]
+
+
+def _p2_tenant(client):
+    owner, o_tok, org = owner_with_org(client)
+    staff, s_tok = new_member(client, o_tok, org["id"], "staff")
+    ev, (tt,) = sale_event(client, o_tok, org["id"], [{"price_cents": 1000, "quantity": 20, "max_per_order": 5}])
+    draft = create_event(client, o_tok, org["id"], title="Draft")
+    d_tt = create_ticket_type(client, o_tok, org["id"], draft["id"])
+    buyer, b_tok = register_user(client)
+    pending = create_order(client, b_tok, ev["id"], lines((tt, 1)))
+    paid = paid_order(client, b_tok, ev["id"], lines((tt, 1)))
+    outsider, x_tok, org_b = owner_with_org(client)
+    xs, xs_tok = new_member(client, x_tok, org_b["id"], "staff")
+    ev_b, (tt_b,) = sale_event(client, x_tok, org_b["id"], [{"price_cents": 500, "quantity": 5}])
+    b_buyer, bb_tok = register_user(client)
+    order_b = paid_order(client, bb_tok, ev_b["id"], lines((tt_b, 1)))
+    return dict(owner=owner, o_tok=o_tok, org=org, staff=staff, s_tok=s_tok, ev=ev, tt=tt, draft=draft,
+                d_tt=d_tt, buyer=buyer, b_tok=b_tok, pending=pending, paid=paid, outsider=outsider,
+                x_tok=x_tok, org_b=org_b, xs_tok=xs_tok, ev_b=ev_b, tt_b=tt_b, bb_tok=bb_tok, order_b=order_b)
+
+
+def test_error_priority_matrix_orders(client):
+    t = _p2_tenant(client)
+    oid, eid = t["org"]["id"], t["ev"]["id"]
+    o_tok, s_tok, b_tok, x_tok = t["o_tok"], t["s_tok"], t["b_tok"], t["x_tok"]
+    pend_id, paid_id = t["pending"]["order"]["id"], t["paid"]["order"]["id"]
+
+    # 1. 401 first: no or bad token, with bad bodies, no key, bad limits, any ids.
+    for ids in ((random_id(), random_id(), random_id()), (eid, pend_id, oid), ("x", "y", "z"),
+                (t["draft"]["id"], paid_id, t["org_b"]["id"])):
+        for method, path, has_body in _p2_routes(*ids):
+            for headers in ({}, {"Authorization": "Bearer not-a-real-token"}, {"Authorization": "Basic abc"}):
+                r = _send(client, method, path, raw=BAD_JSON if has_body else None, headers=headers)
+                assert_error(r, 401, "unauthenticated")
+
+    # 2. Create: an unknown, draft or malformed event is 404 before a missing key or bad body.
+    for tok in (b_tok, o_tok, s_tok, x_tok):
+        for ev_id in (random_id(), t["draft"]["id"], "not-an-id"):
+            r = _send(client, "POST", f"/api/events/{ev_id}/orders", token=tok, raw=BAD_JSON)
+            assert_error(r, 404, "not_found")
+            r = _send(client, "POST", f"/api/events/{ev_id}/orders", token=tok,
+                      body={"items": lines((t["d_tt"], 0))}, headers={"Idempotency-Key": "a" * 300})
+            assert_error(r, 404, "not_found")
+
+    # 3. Order routes: a caller who can't see the order gets 404 before 403/400/409.
+    for tok in (x_tok, t["xs_tok"], t["bb_tok"]):
+        for order_id in (pend_id, paid_id, random_id(), "nope"):
+            assert_error(_send(client, "POST", f"/api/orders/{order_id}/pay", token=tok, raw=BAD_JSON),
+                         404, "not_found")
+            assert_error(_send(client, "POST", f"/api/orders/{order_id}/pay", token=tok,
+                               body={"card_number": "1234"}), 404, "not_found")
+            assert_error(_send(client, "POST", f"/api/orders/{order_id}/cancel", token=tok), 404, "not_found")
+            assert_error(_send(client, "GET", f"/api/orders/{order_id}", token=tok), 404, "not_found")
+    for order_id in (random_id(), "nope"):
+        assert_error(_send(client, "POST", f"/api/orders/{order_id}/pay", token=b_tok, raw=BAD_JSON),
+                     404, "not_found")
+    for tok in (x_tok, b_tok):
+        assert_error(_send(client, "GET", f"/api/orgs/{oid}/orders?limit=0", token=tok), 404, "not_found")
+    assert_error(_send(client, "GET", f"/api/orgs/{random_id()}/orders?cursor=bogus", token=o_tok),
+                 404, "not_found")
+
+    # 4. Org members (not the buyer): 403 before 400, 409 and 402.
+    for tok in (o_tok, s_tok):
+        for order_id in (pend_id, paid_id):
+            for body in ({"card_number": "1234"}, {"card_number": DECLINED_CARD}, {"card_number": GOOD_CARD}, {}):
+                assert_error(_send(client, "POST", f"/api/orders/{order_id}/pay", token=tok, body=body),
+                             403, "forbidden")
+            assert_error(_send(client, "POST", f"/api/orders/{order_id}/pay", token=tok, raw=BAD_JSON),
+                         403, "forbidden")
+            assert_error(_send(client, "POST", f"/api/orders/{order_id}/cancel", token=tok), 403, "forbidden")
+
+    # 5. The buyer on a non-pending order: 400 before 409, and 409 before 402.
+    pay_paid = f"/api/orders/{paid_id}/pay"
+    assert_error(_send(client, "POST", pay_paid, token=b_tok, body={"card_number": "1234"}), 400, "invalid_card")
+    assert_error(_send(client, "POST", pay_paid, token=b_tok, body={"card_number": 42}), 400, "invalid_card")
+    assert_error(_send(client, "POST", pay_paid, token=b_tok, raw=BAD_JSON), 400, "validation_error")
+    assert_error(_send(client, "POST", pay_paid, token=b_tok, body={}), 400, "validation_error")
+    assert_error(_send(client, "POST", pay_paid, token=b_tok, body={"card_number": DECLINED_CARD}),
+                 409, "invalid_order_state")
+    assert_error(_send(client, "POST", pay_paid, token=b_tok, body={"card_number": GOOD_CARD}),
+                 409, "invalid_order_state")
+    assert_error(_send(client, "POST", f"/api/orders/{paid_id}/cancel", token=b_tok), 409, "invalid_order_state")
+
+    # 6. Create on a published event: 400s (body, key, foreign ticket type, max) before 409s.
+    path = f"/api/events/{eid}/orders"
+    assert_error(_send(client, "POST", path, token=b_tok, raw=BAD_JSON, headers={"Idempotency-Key": idem_key()}),
+                 400, "validation_error")
+    assert_error(_send(client, "POST", path, token=b_tok, body={"items": lines((t["tt"], 1))}),
+                 400, "validation_error")
+    assert_error(_send(client, "POST", path, token=b_tok, body={"items": lines((t["tt"], 1))},
+                       headers={"Idempotency-Key": "a" * 256}), 400, "validation_error")
+    key = idem_key()
+    assert post_order(client, b_tok, eid, lines((t["tt"], 1)), key=key).status_code == 201
+    assert_error(post_order(client, b_tok, eid, lines((t["tt_b"], 1)), key=key), 400, "validation_error")
+    assert_error(post_order(client, b_tok, eid, lines((t["tt"], 6)), key=key), 400, "max_per_order_exceeded")
+    assert_error(post_order(client, b_tok, eid, lines((t["tt"], 0)), key=key), 400, "validation_error")
+    assert_error(post_order(client, b_tok, eid, lines((t["tt"], 2)), key=key), 409, "idempotency_conflict")
+
+    # 7. Lists: an allowed caller with a bad limit or cursor gets 400.
+    for tok, p in ((s_tok, f"/api/orgs/{oid}/orders"), (o_tok, f"/api/orgs/{oid}/orders"),
+                   (b_tok, "/api/me/orders"), (b_tok, "/api/me/tickets")):
+        assert_error(_send(client, "GET", f"{p}?limit=0", token=tok), 400, "validation_error")
+        assert_error(_send(client, "GET", f"{p}?cursor=bogus", token=tok), 400, "validation_error")
+
+    # Nothing changed except the one keyed order.
+    assert get_order(client, b_tok, pend_id).json() == t["pending"]
+    assert get_order(client, b_tok, paid_id).json() == t["paid"]
+    assert public_remaining(client, eid) == {t["tt"]["id"]: 17}
+
+
+def test_cross_tenant_404_matrix_orders(client):
+    t = _p2_tenant(client)
+    oid, bid = t["org"]["id"], t["org_b"]["id"]
+    o_tok, s_tok, x_tok, xs_tok = t["o_tok"], t["s_tok"], t["x_tok"], t["xs_tok"]
+    a_orders = [t["pending"]["order"]["id"], t["paid"]["order"]["id"]]
+    b_order = t["order_b"]["order"]["id"]
+
+    unknown_order = get_order(client, x_tok, random_id())
+    assert_error(unknown_order, 404, "not_found")
+    unknown_org = client.get(f"/api/orgs/{random_id()}/orders", headers=auth(x_tok))
+    assert_error(unknown_org, 404, "not_found")
+
+    # Org B's members on org A's orders, and vice versa: 404, identical to an unknown id.
+    cases = [(tok, o) for tok in (x_tok, xs_tok) for o in a_orders] + \
+            [(tok, b_order) for tok in (o_tok, s_tok)]
+    for tok, order_id in cases:
+        for r in (get_order(client, tok, order_id),
+                  _send(client, "POST", f"/api/orders/{order_id}/pay", token=tok, body={"card_number": GOOD_CARD}),
+                  _send(client, "POST", f"/api/orders/{order_id}/cancel", token=tok)):
+            assert_error(r, 404, "not_found")
+            assert r.json() == unknown_order.json()
+    for tok, org_id in ((x_tok, oid), (xs_tok, oid), (o_tok, bid), (s_tok, bid)):
+        r = client.get(f"/api/orgs/{org_id}/orders", headers=auth(tok))
+        assert_error(r, 404, "not_found")
+        assert r.json() == unknown_org.json()
+
+    # A ticket type of org A can't be bought through org B's event (and vice versa).
+    assert_error(post_order(client, t["b_tok"], t["ev_b"]["id"], lines((t["tt"], 1))), 400, "validation_error")
+    assert_error(post_order(client, t["bb_tok"], t["ev"]["id"], lines((t["tt_b"], 1))), 400, "validation_error")
+
+    # Org B's owner buying from org A is a plain attendee there.
+    xo = create_order(client, x_tok, t["ev"]["id"], lines((t["tt"], 1)))["order"]
+    assert get_order(client, o_tok, xo["id"]).status_code == 200
+    assert_error(_send(client, "POST", f"/api/orders/{xo['id']}/cancel", token=o_tok), 403, "forbidden")
+    assert_error(get_order(client, xs_tok, xo["id"]), 404, "not_found")
+
+    # Each org's order list shows only its own events' orders.
+    a_list = assert_page(client.get(f"/api/orgs/{oid}/orders", headers=auth(o_tok)))["items"]
+    assert [o["id"] for o in a_list] == a_orders + [xo["id"]]
+    b_list = assert_page(client.get(f"/api/orgs/{bid}/orders", headers=auth(x_tok)))["items"]
+    assert [o["id"] for o in b_list] == [b_order]
+    assert [o["id"] for o in assert_page(client.get("/api/me/orders", headers=auth(x_tok)))["items"]] == [xo["id"]]
+    for tok, expected in ((x_tok, []), (o_tok, []), (t["bb_tok"], t["order_b"]["tickets"]),
+                          (t["b_tok"], t["paid"]["tickets"])):
+        got = assert_page(client.get("/api/me/tickets", headers=auth(tok)))["items"]
+        assert got == expected
+
+    # Nothing changed.
+    assert get_order(client, t["b_tok"], a_orders[0]).json() == t["pending"]
+    assert get_order(client, t["b_tok"], a_orders[1]).json() == t["paid"]
+    assert get_order(client, t["bb_tok"], b_order).json() == t["order_b"]

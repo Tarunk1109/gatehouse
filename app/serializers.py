@@ -72,3 +72,48 @@ def ticket_type(row: dict) -> dict:
 
 def event_detail(event_row: dict, tt_rows: list[dict]) -> dict:
     return {"event": event(event_row), "ticket_types": [ticket_type(t) for t in tt_rows]}
+
+
+def order_item(row: dict) -> dict:
+    return {
+        "ticket_type_id": str(row["ticket_type_id"]),
+        "quantity": int(row["quantity"]),
+        "unit_price_cents": int(row["unit_price_cents"]),
+    }
+
+
+def order(row: dict, items: list[dict]) -> dict:
+    """row: an orders row; items: its order_items rows in ticket type creation order."""
+    return {
+        "id": str(row["id"]),
+        "event_id": str(row["event_id"]),
+        "user_id": str(row["user_id"]),
+        "status": row["status"],
+        "items": [order_item(i) for i in items],
+        "total_cents": int(row["total_cents"]),
+        "expires_at": fmt(row["expires_at"]),
+        "paid_at": fmt(row["paid_at"]),
+        "card_last4": row["card_last4"],
+        "created_at": fmt(row["created_at"]),
+    }
+
+
+def ticket(row: dict) -> dict:
+    """Includes `code`: only for the buyer, the holder and org members. Never in webhooks."""
+    return {
+        "id": str(row["id"]),
+        "order_id": str(row["order_id"]) if row["order_id"] is not None else None,
+        "event_id": str(row["event_id"]),
+        "ticket_type_id": str(row["ticket_type_id"]),
+        "holder_email": row["holder_email"],
+        "holder_name": row["holder_name"],
+        "code": row["code"],
+        "price_cents": int(row["price_cents"]),
+        "status": row["status"],
+        "checked_in_at": fmt(row["checked_in_at"]),
+        "created_at": fmt(row["created_at"]),
+    }
+
+
+def order_detail(order_row: dict, items: list[dict], ticket_rows: list[dict]) -> dict:
+    return {"order": order(order_row, items), "tickets": [ticket(t) for t in ticket_rows]}

@@ -7,7 +7,7 @@ Append one line per event as it happens. This feeds the Harness Engineering Repo
 |---|---|---|
 | P0 Foundation | 12:12 | Clean `down -v && up` healthy in 7 s. 24/24 tests green (22 contract/security + R2 restart, R3 env override). Malformed JSON, unknown route, wrong method, NUL byte, lone surrogate, 2 MB body all give enveloped 4xx. `ORDER_HOLD_SECONDS=2` confirmed in app settings. No secrets in logs. |
 | P1 Tenancy + catalogue | 12:31 | Clean `down -v && up` healthy in 2 s. 53 passed, 2 skipped (docker-only). New: O1-O8, E1-E8, E10-E13, E15 (no-orders part), R5 priority matrix and R6 cross-tenant matrix over all 14 P1 org routes plus public, R7, R9 on 4 lists at 101 items. Mutual-demotion race: 10 rounds per run plus 50-owner mass self-demotion, all green. E14/E16 moved to P2 (DECISIONS P-3). Tests passed on first run, so the suite caught no app bugs this phase. No errors or secrets in logs. |
-| P2 Orders core | | |
+| P2 Orders core | 12:59 | Clean `down -v && up` healthy in 6 s. 93 passed, 2 skipped; docker tests (R2 restart, R3 env) 2 passed. New: D1-D17, D19-D25, E14-E16 (moved from P1), R5/R6 matrices over the 7 order routes, R9 on 3 new lists. Concurrency: 200 buyers on quantity 50 sold exactly 50 (150 got `sold_out`), then 50 concurrent pays gave 50 tickets and 50 ledger rows; 50 same-key creates gave one order; 50 concurrent pays of one order gave one 200 and one ledger row; pay/cancel/decline races and a mixed multi-line buy/pay/cancel run all green. `reconcile.sql` returned 0 rows after every concurrency test and on the final DB. Tests passed on first run, so the suite caught no app bugs this phase. No errors or secrets in logs. |
 | P3 Money + queue | | |
 | P4 Edge | | |
 | P5 Hardening | | |
@@ -33,6 +33,7 @@ Append one line per event as it happens. This feeds the Harness Engineering Repo
 ## Addenda
 | Addendum | Arrived | Implemented | Minutes | Tests added |
 |---|---|---|---|---|
+| A: Teams | 12:58 (during the P2 gate run) | not started | | |
 
 ## Final numbers (fill at P6)
 - Spec rules with a test: __ / __
