@@ -46,7 +46,7 @@ Append one line per event as it happens. This feeds the Harness Engineering Repo
 ## Addenda
 | Addendum | Arrived | Implemented | Minutes | Tests added |
 |---|---|---|---|---|
-| B: Promo codes, transfers, seats and fees | during P3 (saved to `docs/addenda/B.md`) | PB1 fees and tax 14:43, PB2 promo codes 15:00, PB3 transfers 15:15, PB4 reserved seats 15:40 (plan 14:00-14:26); Addendum B slices complete, P4 merge items documented | PB4 implementation and gate 15:19–15:40 by Codex | 70 (FT1-FT9, PC1-PC9, TR1-TR8, ST1-ST9 + security/concurrency matrices) |
+| B: Promo codes, transfers, seats and fees | during P3 (saved to `docs/addenda/B.md`) | PB1 fees and tax 14:43, PB2 promo codes 15:00, PB3 transfers 15:15, PB4 reserved seats 15:40 (plan 14:00-14:26); Addendum B slices complete, P4 merge items documented | PB4 completed 15:40 by Codex; final full suite 130.27 s | 70 (FT1-FT9, PC1-PC9, TR1-TR8, ST1-ST9 + security/concurrency matrices) |
 | A: Teams | 12:58 (during the P2 gate run) | 13:40 (gate green; plan 13:00-13:15, build 13:20-13:35) | 42 | 25 (13 contract, 6 visibility/security incl. R5/R6 team matrices, 3 concurrency, 3 pagination) |
 
 ## Final numbers (fill at P6)
