@@ -315,8 +315,11 @@ def create_order(db: Connection, user: dict, event_id: str, key: str,
     if event["started"]:
         raise conflict("sales_closed")
 
-    # 10. Lock ticket types in id order; per-line windows on the locked rows, then capacity.
+    # 10. Lock ticket types in id order; max_per_order and per-line windows on the locked
+    # rows (a concurrent edit may have changed them since step 5), then capacity.
     tts = inventory.lock_ticket_types(db, lines.keys())
+    if any(lines[tt_id] > tts[tt_id]["max_per_order"] for tt_id in lines):
+        raise ApiError(400, "max_per_order_exceeded")
     if any(not _on_sale(tts[tt_id], event["db_now"]) for tt_id in lines):
         raise conflict("sales_closed")
     units = {tt_id: pricing.unit(tts[tt_id]["price_cents"], tts[tt_id]["fee_cents"],

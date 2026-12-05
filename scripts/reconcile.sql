@@ -129,10 +129,10 @@ SELECT 'order totals <> sum of its items', o.id::text,
               o.fees_cents, o.tax_cents, o.total_cents)
   FROM orders o
   JOIN (SELECT order_id,
-               sum(quantity * unit_price_cents) AS sub,
-               sum(quantity * unit_discount_cents) AS disc,
-               sum(quantity * unit_fee_cents) AS fees,
-               sum(quantity * unit_tax_cents) AS tax
+               sum(quantity::bigint * unit_price_cents) AS sub,
+               sum(quantity::bigint * unit_discount_cents) AS disc,
+               sum(quantity::bigint * unit_fee_cents) AS fees,
+               sum(quantity::bigint * unit_tax_cents) AS tax
           FROM order_items GROUP BY order_id) i ON i.order_id = o.id
  WHERE (o.subtotal_cents, o.discount_cents, o.fees_cents, o.tax_cents)
        IS DISTINCT FROM (i.sub, i.disc, i.fees, i.tax)
@@ -148,7 +148,7 @@ UNION ALL
 SELECT 'complimentary ticket that costs something', t.id::text,
        format('price=%s fee=%s tax=%s', t.price_cents, t.fee_cents, t.tax_cents)
   FROM tickets t
- WHERE t.order_id IS NULL AND (t.price_cents + t.fee_cents + t.tax_cents) <> 0
+ WHERE t.order_id IS NULL AND (t.price_cents::bigint + t.fee_cents + t.tax_cents) <> 0
 UNION ALL
 SELECT 'refund fee/tax parts <> its tickets', r.id::text,
        format('reason=%s fee=%s tax=%s', r.reason, r.fee_cents, r.tax_cents)

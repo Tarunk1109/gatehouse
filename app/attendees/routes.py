@@ -14,6 +14,10 @@ from app.core.validation import StrictModel, Email, text
 from app.inventory import service as inventory
 from app.orders import service as orders
 
+MAX_IMPORT_BYTES = 1048576
+# A single over-long field must fail only its own row, never the whole file.
+csv.field_size_limit(MAX_IMPORT_BYTES)
+
 class CsvRow(StrictModel):
     email: Email
     name: text(1,200,strip=True)
@@ -39,7 +43,7 @@ def listing(ctx):
 def importing(ctx):
     e = event(ctx)
     data = ctx.file()
-    if len(data)>1048576:
+    if len(data)>MAX_IMPORT_BYTES:
         raise too_large()
     try:
         source = io.StringIO(data.decode('utf-8-sig'), newline='')

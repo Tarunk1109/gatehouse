@@ -3,6 +3,7 @@ from typing import Annotated, Any
 
 from pydantic import Field
 
+from app.core.http import JSON_MAX_BYTES
 from app.core.validation import StrictModel, text
 
 MAX_LINES = 100
@@ -17,8 +18,9 @@ class OrderLine(StrictModel):
 
 class OrderCreateBody(StrictModel):
     items: Annotated[list[OrderLine], Field(min_length=1, max_length=MAX_LINES)]
-    # Any string: one that can't be a code is 400 invalid_promo_code (DECISIONS 99).
-    promo_code: text(0, 200) | None = None
+    # Any string within the body cap: one that can't be a code is 400 invalid_promo_code
+    # (DECISIONS 99).
+    promo_code: text(0, JSON_MAX_BYTES) | None = None
 
 
 class PayBody(StrictModel):

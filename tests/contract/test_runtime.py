@@ -26,6 +26,8 @@ from conftest import (
 )
 
 ENV_VARS = ("ORDER_HOLD_SECONDS", "WEBHOOK_RETRY_BASE_SECONDS", "WEBHOOK_ALLOWED_HOSTS")
+# Every variable docker-compose.yml passes through from the host to the app.
+COMPOSE_VARS = ENV_VARS + ("WEB_CONCURRENCY", "ENABLE_DOCS")
 
 
 # --------------------------------------------------------------------------
@@ -63,7 +65,7 @@ def test_restart_persists():
 # --------------------------------------------------------------------------
 
 def _clean_env(**overrides) -> dict:
-    env = {k: v for k, v in os.environ.items() if k not in ENV_VARS}
+    env = {k: v for k, v in os.environ.items() if k not in COMPOSE_VARS}
     env.update(overrides)
     return env
 
@@ -72,24 +74,48 @@ def _printenv(var: str, env: dict | None = None) -> str:
     return docker_compose("exec", "-T", "app", "printenv", var, env=env).rstrip("\r\n")
 
 
+def _running_config() -> dict:
+    """The values the running app container was started with (all of COMPOSE_VARS are set)."""
+    return {var: _printenv(var) for var in COMPOSE_VARS}
+
+
+def _recreate_app(env: dict, label: str) -> None:
+    docker_compose("up", "-d", "app", env=env)
+    assert wait_for_health(timeout=60), f"app not healthy after {label}"
+
+
 @pytest.mark.docker
 def test_env_override():
-    env = _clean_env()
-    # Defaults come from docker-compose.yml.
-    assert _printenv("ORDER_HOLD_SECONDS", env) == "600"
-    assert _printenv("WEBHOOK_RETRY_BASE_SECONDS", env) == "2"
-    # Must be set (printenv exits non-zero if unset); value may be empty.
-    _printenv("WEBHOOK_ALLOWED_HOSTS", env)
-
+    snapshot = _running_config()
     try:
-        docker_compose("up", "-d", "app", env=_clean_env(ORDER_HOLD_SECONDS="2"))
-        assert wait_for_health(timeout=60), "app not healthy after override"
-        assert _printenv("ORDER_HOLD_SECONDS", env) == "2"
-    finally:
-        docker_compose("up", "-d", "app", env=_clean_env())
-        assert wait_for_health(timeout=60), "app not healthy after restore"
+        # Defaults come from docker-compose.yml.
+        _recreate_app(_clean_env(), "defaults")
+        assert _printenv("ORDER_HOLD_SECONDS") == "600"
+        assert _printenv("WEBHOOK_RETRY_BASE_SECONDS") == "2"
+        assert _printenv("WEBHOOK_ALLOWED_HOSTS") == ""
 
-    assert _printenv("ORDER_HOLD_SECONDS", env) == "600"
+        _recreate_app(_clean_env(ORDER_HOLD_SECONDS="2"), "override")
+        assert _printenv("ORDER_HOLD_SECONDS") == "2"
+    finally:
+        # Put back exactly the configuration later tests were started with.
+        _recreate_app(_clean_env(**snapshot), "restore")
+
+    assert _running_config() == snapshot
+
+
+@pytest.mark.docker
+def test_env_override_restores_running_config():
+    """Regression: the override test must not leave an empty WEBHOOK_ALLOWED_HOSTS (or any other
+    changed passthrough variable) behind for the tests that run after it."""
+    before = _running_config()
+    marker = "restore-check.invalid"
+    try:
+        _recreate_app(_clean_env(**{**before, "WEBHOOK_ALLOWED_HOSTS": marker}), "marker")
+        test_env_override()
+        assert _running_config() == {**before, "WEBHOOK_ALLOWED_HOSTS": marker}
+    finally:
+        _recreate_app(_clean_env(**before), "restore")
+    assert _running_config() == before
 
 
 # --------------------------------------------------------------------------

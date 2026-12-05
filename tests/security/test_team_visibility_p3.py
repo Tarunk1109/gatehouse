@@ -412,17 +412,22 @@ def test_event_body_400_before_team_403(client):
     before_ids = org_event_ids(client, o_tok, oid)
     before = client.get(_ev(oid, e_music["id"]), headers=auth(o_tok)).json()
     base = {**DEFAULT_EVENT, **FUTURE_EVENT}
+    # A body that can't be evaluated (wrong types, unknown or missing fields, length bounds): 400 first.
     breakers = [
         {"title": ""},
-        {"timezone": "Nowhere/Land"},
         {"bogus": 1},
-        {"starts_at_local": "not-a-time"},
         {"title": 5},
+    ]
+    # Field semantics (zone, time format, DST gap, ends after starts) come after the team 404 and 403
+    # (SPEC 404 > 403 > 400; DECISIONS 86).
+    semantic = [
+        {"timezone": "Nowhere/Land"},
+        {"starts_at_local": "not-a-time"},
         {"ends_at_local": "2030-06-01T18:00"},     # before the start
     ]
     create_url = f"/api/orgs/{oid}/events"
 
-    # Create with a team the caller may not use: 403 with a valid body, 400 with any invalid field.
+    # Create with a team the caller may not use: 403, or 400 when the body shape is invalid.
     for name, team in (("mem_music", t.sports), ("lead_music", t.tor), ("mem_jazz", t.music),
                        ("lead_sports", t.ottawa)):
         tok = t.tok(name)
@@ -431,13 +436,19 @@ def test_event_body_400_before_team_403(client):
         for br in breakers:
             r = client.post(create_url, json={**base, "team_id": team["id"], **br}, headers=auth(tok))
             assert_error(r, 400, "validation_error")
+        for br in semantic:
+            r = client.post(create_url, json={**base, "team_id": team["id"], **br}, headers=auth(tok))
+            assert_error(r, 403, "forbidden")
         missing = {k: v for k, v in base.items() if k != "title"}
         assert_error(client.post(create_url, json={**missing, "team_id": team["id"]}, headers=auth(tok)),
                      400, "validation_error")
-        # An unknown team or another org's team with a bad body: 400 before the 404.
+        # An unknown team or another org's team: 404, before any semantic 400; a bad shape is still 400.
         for bad_team in (random_id(), t.b_team["id"]):
             assert_error(client.post(create_url, json={**base, "team_id": bad_team}, headers=auth(tok)),
                          404, "not_found")
+            for br in semantic:
+                assert_error(client.post(create_url, json={**base, "team_id": bad_team, **br},
+                                         headers=auth(tok)), 404, "not_found")
             assert_error(client.post(create_url, json={**base, "team_id": bad_team, "title": ""},
                                      headers=auth(tok)), 400, "validation_error")
 
@@ -450,14 +461,20 @@ def test_event_body_400_before_team_403(client):
         ("free", t.jazz["id"]),            # staff in no team can't move
         ("mem_tor", t.sports["id"]),
     ]
-    patch_breakers = [{"title": ""}, {"timezone": "Nowhere/Land"}, {"bogus": 1}, {"description": 5},
-                      {"title": None}]
+    patch_breakers = [{"title": ""}, {"bogus": 1}, {"description": 5}, {"title": None}]
+    patch_semantic = [{"timezone": "Nowhere/Land"}, {"starts_at_local": "not-a-time"},
+                      {"ends_at_local": "2000-01-01T10:00"}]
     for name, team_id in moves:
         tok = t.tok(name)
         assert_error(client.patch(url, json={"team_id": team_id}, headers=auth(tok)), 403, "forbidden")
         for br in patch_breakers:
             assert_error(client.patch(url, json={"team_id": team_id, **br}, headers=auth(tok)),
                          400, "validation_error")
+        for br in patch_semantic:
+            assert_error(client.patch(url, json={"team_id": team_id, **br}, headers=auth(tok)),
+                         403, "forbidden")
+            assert_error(client.patch(url, json={"team_id": random_id(), **br}, headers=auth(tok)),
+                         404, "not_found")
         assert_error(client.patch(url, json={"team_id": random_id(), "title": ""}, headers=auth(tok)),
                      400, "validation_error")
     # Path visibility still comes first: mem_jazz can't see the Music event.

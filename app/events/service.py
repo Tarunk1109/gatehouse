@@ -127,11 +127,11 @@ def check_window(sales_start, sales_end) -> None:
 def create_event(db: Connection, org_id, actor_id, title: str, description: str, tz_name: str,
                  start_local: str, end_local: str, team_id=None, tax_rate_bps: int = 0) -> dict:
     """team_id was already checked by the route (404, 403); re-checked here under the org lock."""
-    starts_at, ends_at = resolve_times(tz_name, start_local, end_local)
     if team_id is not None:
         access = teams.lock_team_ref(db, org_id, actor_id, team_id)
         if not access.covers_team(team_id):
             raise forbidden()
+    starts_at, ends_at = resolve_times(tz_name, start_local, end_local)
     row = one(
         db,
         "INSERT INTO events (org_id, team_id, title, description, timezone, starts_at_local,"

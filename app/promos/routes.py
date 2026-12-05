@@ -9,9 +9,7 @@ from app.core.errors import not_found, validation
 from app.core.http import Route, created, ok
 from app.core.timeutil import parse_utc
 from app.promos import service
-from app.promos.schemas import PromoCreateBody, PromoPatchBody
-
-MAX_AMOUNT = 100_000_000
+from app.promos.schemas import BIGINT_MAX, PromoCreateBody, PromoPatchBody
 
 
 def _ticket_type_ids(ctx, event_id, raw: list[str]) -> list[str]:
@@ -48,9 +46,10 @@ def create_promo(ctx):
         raise validation("code: 4 to 32 letters, digits or hyphens")
     if body.discount_type not in ("percent", "amount"):
         raise validation("discount_type: must be percent or amount")
-    upper = 100 if body.discount_type == "percent" else MAX_AMOUNT
-    if not 1 <= body.discount_value <= upper:
-        raise validation(f"discount_value: must be between 1 and {upper}")
+    if body.discount_type == "percent" and not 1 <= body.discount_value <= 100:
+        raise validation("discount_value: must be between 1 and 100")
+    if body.discount_type == "amount" and not 1 <= body.discount_value <= BIGINT_MAX:
+        raise validation("discount_value: must be a positive integer")
     starts_at, ends_at = _time(body.starts_at, "starts_at"), _time(body.ends_at, "ends_at")
     if starts_at is not None and ends_at is not None and ends_at <= starts_at:
         raise validation("ends_at: must be after starts_at")

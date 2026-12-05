@@ -351,15 +351,17 @@ def test_promo_validation(client):
     for dt in (None, "", "fixed", "Percent", "AMOUNT", "percentage", 1, ["percent"]):
         bad(base(discount_type=dt))
 
-    # discount_value: required integer; percent 1-100, amount 1-100,000,000.
+    # discount_value: required integer; percent 1-100, amount at least 1 (B has no upper bound;
+    # past the bigint storage range is 400, never 500).
     no_value = base()
     del no_value["discount_value"]
     bad(no_value)
     for v in (0, -1, 101, 1000, 1.5, 10.0, "10", True, None, [10]):
         bad(base(discount_type="percent", discount_value=v))
-    for v in (0, -5, 100_000_001, 2.5, "500", False, None):
+    for v in (0, -5, 2**63, 10**30, 2.5, "500", False, None):
         bad(base(discount_type="amount", discount_value=v))
-    for dt, v in (("percent", 1), ("percent", 100), ("amount", 1), ("amount", 100_000_000)):
+    for dt, v in (("percent", 1), ("percent", 100), ("amount", 1), ("amount", 100_000_000),
+                  ("amount", 100_000_001), ("amount", 2**63 - 1)):
         p = create_promo(client, s_tok, oid, eid, discount_type=dt, discount_value=v)
         assert (p["discount_type"], p["discount_value"]) == (dt, v)
 

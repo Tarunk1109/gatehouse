@@ -10,7 +10,8 @@ from pydantic import Field
 
 from app.core.validation import StrictModel, text
 
-MaxRedemptions = Annotated[int, Field(ge=1, le=1_000_000_000)]
+BIGINT_MAX = 2**63 - 1  # the storage range (migration 011); larger values are 400
+MaxRedemptions = Annotated[int, Field(ge=1, le=BIGINT_MAX)]
 UtcTime = text(1, 64)
 
 
@@ -19,7 +20,8 @@ class PromoCreateBody(StrictModel):
     discount_type: text(1, 16)
     discount_value: int
     max_redemptions: MaxRedemptions | None = None
-    ticket_type_ids: Annotated[list[text(1, 64)], Field(max_length=100)] = []
+    # No count cap: the request body cap bounds the list.
+    ticket_type_ids: list[text(1, 64)] = []
     starts_at: UtcTime | None = None
     ends_at: UtcTime | None = None
     active: bool = True

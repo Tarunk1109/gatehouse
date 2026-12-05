@@ -38,11 +38,11 @@ def create_event(ctx):
     org, access = visibility.load_access(ctx)
     access.require("events.write")
     body = ctx.json(EventCreateBody)
-    # Semantic 400s (zone, format, DST gap, order) before the team lookup and rights (decision 86).
-    service.resolve_times(body.timezone, body.starts_at_local, body.ends_at_local)
+    # Body shape 400s above; the team (404, 403) before the semantic 400s (decision 86).
     team_id = _body_team(ctx, org, body.team_id)
     if not access.covers_team(team_id):
         raise forbidden()  # staff in teams: no team, or a team whose events they cover
+    service.resolve_times(body.timezone, body.starts_at_local, body.ends_at_local)
     event = service.create_event(ctx.db, org["id"], ctx.user()["id"], body.title,
                                  body.description, body.timezone, body.starts_at_local,
                                  body.ends_at_local, team_id, body.tax_rate_bps)
@@ -78,7 +78,6 @@ def patch_event(ctx):
     event = visibility.load_event(ctx, access)
     access.require("events.write")
     fields = _sent(ctx.json(EventPatchBody))
-    service.merge_event(event, fields)  # 400s (zone, format, DST gap, order) before team checks
     if "team_id" in fields:
         new_team = _body_team(ctx, org, fields["team_id"])
         if _same_team(new_team, event["team_id"]):
@@ -87,6 +86,7 @@ def patch_event(ctx):
             raise forbidden()
         else:
             fields["team_id"] = new_team
+    service.merge_event(event, fields)  # semantic 400s (zone, format, DST gap, order) after the team
     event = service.update_event(ctx.db, org["id"], ctx.user()["id"], event["id"], fields)
     return ok({"event": serializers.event(event)})
 
