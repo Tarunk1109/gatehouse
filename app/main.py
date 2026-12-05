@@ -58,6 +58,8 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     lifespan=lifespan,
+    # A trailing-slash 307 would bypass the error envelope; unmatched paths are 404.
+    redirect_slashes=False,
     docs_url="/api/docs" if settings.enable_docs else None,
     redoc_url=None,
     openapi_url="/api/openapi.json" if settings.enable_docs else None,

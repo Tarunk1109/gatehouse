@@ -4,7 +4,8 @@ Error messages use only pydantic's `loc` and `msg`, never `input`, so values suc
 as passwords and card numbers are never echoed back.
 """
 import re
-from typing import Annotated
+from functools import lru_cache
+from typing import Annotated, get_args
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, StringConstraints, ValidationError
 
@@ -54,20 +55,52 @@ def _email(value: str) -> str:
 Email = Annotated[str, StringConstraints(max_length=1_000), AfterValidator(_email)]
 
 
-def describe(exc: ValidationError) -> str:
+@lru_cache(maxsize=256)
+def _field_names(model: type[BaseModel]) -> frozenset[str]:
+    """Every field name declared by model and the models nested in it."""
+    names: set[str] = set()
+    pending, seen = [model], set()
+    while pending:
+        current = pending.pop()
+        if current in seen:
+            continue
+        seen.add(current)
+        for name, field in current.model_fields.items():
+            names.add(name)
+            stack = [field.annotation]
+            while stack:
+                ann = stack.pop()
+                if isinstance(ann, type) and issubclass(ann, BaseModel):
+                    pending.append(ann)
+                stack.extend(get_args(ann))
+    return frozenset(names)
+
+
+def describe(exc: ValidationError, model: type[BaseModel]) -> str:
+    """Bounded message naming only declared fields; never input values or unknown keys."""
+    allowed = _field_names(model)
     parts = []
-    for err in exc.errors(include_input=False, include_url=False)[:3]:
-        loc = ".".join(str(p) for p in err.get("loc", ()) if p != "__root__")
+    for err in exc.errors(include_input=False, include_url=False, include_context=False)[:3]:
+        if err.get("type") == "extra_forbidden":
+            parts.append("unexpected field")
+            continue
+        loc_parts = []
+        for p in err.get("loc", ()):
+            if isinstance(p, int) or p in allowed:
+                loc_parts.append(str(p))
+            else:
+                loc_parts.append("?")
+        loc = ".".join(loc_parts)[:100]
         msg = str(err.get("msg", "invalid"))[:200]
         parts.append(f"{loc}: {msg}" if loc else msg)
-    return "; ".join(parts) or "The request is invalid."
+    return "; ".join(dict.fromkeys(parts)) or "The request is invalid."
 
 
 def parse_model(model: type[StrictModel], raw: bytes) -> StrictModel:
     try:
         return model.model_validate_json(raw or b"", strict=True)
     except ValidationError as exc:
-        raise validation(describe(exc)) from None
+        raise validation(describe(exc, model)) from None
     except (ValueError, RecursionError):  # pathological nesting etc.
         raise validation() from None
 

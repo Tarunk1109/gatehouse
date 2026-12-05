@@ -1,18 +1,44 @@
 services:
+  # One-shot: generates the DB password and the cursor-signing secret into a
+  # shared volume on first start, and leaves them alone afterwards (so they
+  # survive `restart`; `down -v` regenerates both). No credential is in the repo.
+  init:
+    image: postgres:16-alpine
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        umask 077
+        gen() { [ -s "$$1" ] || tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 48 > "$$1"; }
+        gen /secrets/db_password
+        gen /secrets/cursor_secret
+        # postgres (uid 70) owns the DB password; the app (gid 10001) can read both.
+        chown 70:10001 /secrets/db_password
+        chown 0:10001 /secrets/cursor_secret
+        chmod 0440 /secrets/db_password /secrets/cursor_secret
+        chmod 0711 /secrets
+    volumes:
+      - secrets:/secrets
+    restart: "no"
+
   db:
     image: postgres:16-alpine
     command: ["postgres", "-c", "max_connections=150", "-c", "shared_buffers=256MB"]
     environment:
       POSTGRES_USER: gatehouse
       POSTGRES_DB: gatehouse
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-gatehouse-local-dev}
+      POSTGRES_PASSWORD_FILE: /run/gatehouse/db_password
     volumes:
       - pgdata:/var/lib/postgresql/data
+      - secrets:/run/gatehouse:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U gatehouse -d gatehouse"]
       interval: 1s
       timeout: 3s
       retries: 60
+    depends_on:
+      init:
+        condition: service_completed_successfully
     restart: unless-stopped
 
   app:
@@ -27,15 +53,23 @@ services:
       DB_PORT: "5432"
       DB_NAME: gatehouse
       DB_USER: gatehouse
-      DB_PASSWORD: ${POSTGRES_PASSWORD:-gatehouse-local-dev}
+      DB_PASSWORD_FILE: /run/gatehouse/db_password
+      CURSOR_SECRET_FILE: /run/gatehouse/cursor_secret
       WEB_CONCURRENCY: ${WEB_CONCURRENCY:-4}
       ENABLE_DOCS: ${ENABLE_DOCS:-0}
+    volumes:
+      - secrets:/run/gatehouse:ro
+    group_add:
+      - "10001"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:
+      init:
+        condition: service_completed_successfully
       db:
         condition: service_healthy
     restart: unless-stopped
 
 volumes:
   pgdata:
+  secrets:

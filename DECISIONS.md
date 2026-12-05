@@ -19,7 +19,7 @@ the spec wins, then the CLAUDE.md amendments, then the plan.
 4. **Body limits:** JSON bodies over 1 MiB return `413 payload_too_large`. The 413 is raised at the parse step, so it comes after 401, 404 and 403.
 5. **Strict input:** unknown body fields are 400; types are strict, with no coercion (`"5"` is not an int, `1.0` is not an int). Strings reject NUL and lone surrogates (400). Empty or non-object JSON bodies are 400. Validation messages name the field and the rule but never echo the input value.
 6. **Malformed ids in a path** are 404, not 400.
-7. **The DB password** has a default in `docker-compose.yml` (`POSTGRES_PASSWORD`, overridable from the environment), because the spec requires `docker compose up` with no setup and says config comes from compose env. The DB port is not published to the host.
+7. **Secrets** (revised after review): no credential is in the repo. A one-shot compose `init` service writes a random 48-character DB password and a cursor-signing secret into a `secrets` volume on first start, and keeps them on later starts. Postgres reads its password through `POSTGRES_PASSWORD_FILE`; the app reads `DB_PASSWORD_FILE` and `CURSOR_SECRET_FILE` and refuses to start without them. The files are mode 0440 (postgres uid 70 / app gid 10001). `down -v` regenerates both together with the data. The DB port is not published to the host. `docker compose up` still needs no setup.
 8. **Docs routes** (`/api/docs`, `/api/openapi.json`) are off unless `ENABLE_DOCS=1`.
 9. Every API response carries `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`.
 
@@ -28,7 +28,7 @@ the spec wins, then the CLAUDE.md amendments, then the plan.
 10. **Emails** are trimmed and lowercased on register and login, stored lowercased, and returned lowercased. Register requires a basic `local@domain.tld` shape (no full RFC validation, so reserved TLDs like `.test` are accepted), max 254 characters.
 11. **Passwords** are 10 to 1,024 characters on register, hashed with argon2id (m=19 MiB, t=2, p=1). The length is checked before hashing.
 12. **Login body:** `email` and `password` must be non-empty strings (password at most 1,024 characters), else 400. The email's format is not checked at login: a malformed email simply fails with 401.
-13. **Login rate limit** (see P-2): keyed on the normalized email whether or not the account exists. A 429 is not itself recorded as a failure. A successful login does not clear earlier failures. Unknown emails are verified against a dummy argon2 hash so timing does not reveal whether the account exists.
+13. **Login rate limit** (see P-2): attempts for one email are serialized with a transaction-scoped advisory lock held through the failure count, the password check and the failure or session write, so concurrent guesses cannot exceed the limit. Keyed on the normalized email whether or not the account exists. A 429 is not itself recorded as a failure. A successful login does not clear earlier failures. Unknown emails are verified against a dummy argon2 hash so timing does not reveal whether the account exists.
 14. **Login failure message** is identical for an unknown email and a wrong password: `401 unauthenticated`, "Invalid email or password."
 15. **Tokens** are opaque 256-bit random strings. Only their SHA-256 is stored. Each expires 24 h after it is issued (no sliding renewal). Logout deletes only the token used for that request; other sessions of the same user stay valid.
 16. **Bearer parsing:** the scheme is case-insensitive. Tokens are read only from the `Authorization` header, never from the query string or cookies.
@@ -62,3 +62,10 @@ the spec wins, then the CLAUDE.md amendments, then the plan.
 31. **Public catalogue:** `GET /api/events?org=` with an unknown or malformed slug returns an empty list. Public routes ignore the `Authorization` header entirely (an invalid token is not a 401). Public event detail has the same `{event, ticket_types}` shape as the member route.
 32. **Staff adding a member with an unknown email** gets 403, not 404. The owner check runs before the body is read (pipeline step 3 before step 4), so a non-owner never learns whether an email is registered. The spec's "404 before 403" applies to resources in the path, and the body's email is not one.
 33. **Concurrent mutual demotion, serialized:** the last-owner count is checked under the org lock *before* re-checking that the actor is still an owner. So the losing request always gets 409 `last_owner`, whether the two requests overlap or run one after the other. A demoted actor whose change would not hit the last-owner rule gets 403.
+
+## Review fixes (after P1)
+
+34. **Validation messages** name only fields the schema declares. An unknown body field is reported as "unexpected field", without its name, and every message is length-capped.
+35. **Cursors** are `payload.signature`: the payload is the last `seq`, and the signature is HMAC-SHA256 (truncated to 128 bits) under the persistent cursor secret. Any cursor the server did not sign is 400. A cursor encodes only a position, so one issued by another list is accepted but simply starts at that position; the tenant filter still comes from the auth context. Cursors stop working after `down -v`, because the secret is regenerated.
+36. **`limit`** ignores leading zeros: `0000001` is 1, and any all-zero value is 400.
+37. **Trailing slashes** are not redirected: `/api/me/` is `404 not_found`, like any unknown route.

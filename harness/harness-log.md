@@ -16,6 +16,12 @@ Append one line per event as it happens. This feeds the Harness Engineering Repo
 ## Bugs caught before submission
 | Time | Caught by (tests / security-reviewer / Codex / Schemathesis / load) | Bug | Fix |
 |---|---|---|---|
+| 12:37 | Codex | [medium] Login rate limit bypassable by concurrent guesses (30 parallel wrong logins all got 401) | Per-email `pg_advisory_xact_lock` held through count, verify and write; `test_login_rate_limit_concurrent` |
+| 12:37 | Codex | [medium] Validation errors echoed unknown JSON key names (10 KB key reflected) | Messages name only declared schema fields, capped; `test_validation_does_not_echo_field_names` |
+| 12:37 | Codex | [medium] Fabricated cursors (`[1]`, huge seq) accepted | HMAC-signed cursors under a persistent generated secret; `test_fabricated_cursor_rejected` |
+| 12:37 | Codex | [low] `limit=0000000` clamped to 100 instead of 400 | Strip leading zeros before bounds; `test_limit_zero_padded` |
+| 12:37 | Codex | [medium] Trailing slash gave 307 with no error envelope | `redirect_slashes=False`; `test_trailing_slash_no_redirect` |
+| 12:37 | Codex | [medium] Hardcoded default DB password in compose | `init` service generates secrets into a volume, `POSTGRES_PASSWORD_FILE` + app file read; `test_no_hardcoded_db_credentials` |
 | 12:12 | tests | test-writer's `test_me` sent `Authorization: Bearer ` (trailing space); httpx refuses to send it, so the case could never run | Removed that one case from the test (same as the `Bearer` case after header whitespace stripping); no app change |
 
 ## Human overrides of the AI

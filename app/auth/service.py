@@ -47,7 +47,14 @@ def is_rate_limited(db: Connection, email: str) -> bool:
 
 
 def login(db: Connection, email: str, password: str) -> tuple[dict, str] | ApiError:
-    """Return (user, token), or an ApiError to send after committing."""
+    """Return (user, token), or an ApiError to send after committing.
+
+    Attempts for one normalized email (known or not) are serialized by a
+    transaction-scoped advisory lock held through the count, the password check
+    and the failure/session write, so concurrent guesses cannot all see fewer
+    than LOGIN_MAX_FAILURES failures.
+    """
+    execute(db, "SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))", k="login:" + email)
     if is_rate_limited(db, email):
         raise ApiError(429, "rate_limited")
     row = one(db, "SELECT id, email, name, created_at, password_hash FROM users WHERE email = :e", e=email)
