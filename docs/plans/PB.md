@@ -211,3 +211,9 @@ R5/R6/R9 extend to the 3 promo routes, the 2 ticket routes and the seat map.
 `app/ledger/routes.py`, `app/checkin/service.py`, `app/serializers.py`, `app/core/errors.py`,
 `app/main.py`, new `app/promos/`, `app/transfers/`, `app/webhooks/outbox.py` (one line),
 `scripts/reconcile.sql`, `docs/PLAN.md`, `docs/plans/PB.md`, `DECISIONS.md`, `harness/harness-log.md`.
+
+## P4 merge integration completed
+
+The four merge items are implemented on the merged branch: all six webhook types can be subscribed together; transfer payloads retain the seat, omit the code and use existing lead filtering; seated CSV rows are errors while unseated comps cost zero through inventory; attendees use the shared ticket columns and current holder; exports add `seat` after `ticket_type`. Master retains its order, refund, waitlist, inventory, check-in, promo, transfer and seat implementation. Compose keeps `${APP_PORT:-8080}:8080`.
+
+Regression coverage is in `tests/contract/test_p4_addendum_b_merge.py` and `tests/security/test_p4_webhook_log_privacy.py`. HTTPX informational request logs are suppressed to prevent callback query credentials reaching app logs. The final gate result and pushed merge commit are recorded in `harness/harness-log.md`.

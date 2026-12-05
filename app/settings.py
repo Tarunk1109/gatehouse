@@ -36,7 +36,7 @@ def _secret_file(name: str) -> str:
 
 def _hosts(name: str) -> frozenset[str]:
     raw = os.environ.get(name, "")
-    return frozenset(h.strip().lower().rstrip(".") for h in raw.split(",") if h.strip())
+    return frozenset(h.strip().lower() for h in raw.split(",") if h.strip())
 
 
 @dataclass(frozen=True)

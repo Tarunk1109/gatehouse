@@ -55,3 +55,18 @@ Append one line per event as it happens. This feeds the Harness Engineering Repo
 - Concurrency: __ parallel buyers on quantity __ sold exactly __
 - p95 latency at 50 clients: __ ms
 - Schemathesis server errors: __
+2026-12-05 P4: security review caught per-operation HTTPX timeout allowing slow headers to exceed the required 5s; replaced with an absolute DNS/network deadline.
+2026-12-05 P4: tightened allowlist matching to case-fold only (trailing dots no longer exempt another hostname).
+2026-12-05 P4: focused attendee/cover/import-race and SSRF-DNS checks passed 14 tests; all-status export test blocked by missing P3 check-in route (404). No P3 code modified.
+2026-12-05 P4: stable full-container run: 167 passed, 3 failed, 3 skipped (202.39s). Two failures stop at absent P3 check-in route; third used a pre-correction collected unit fixture (raw HMAC digest argument). Targeted corrected SSRF/pinning/deadline rerun: six passed. Existing concurrency suite passed. Tests were not weakened.
+2026-12-05 P4: fixed plain-staff webhook DELETE/deliveries priority (existing in-org resource must produce 403; other leads' webhooks remain 404).
+2026-12-05 P4: final focused security + isolated app restart run: 7 passed in 41.60s, including durable stable-id retries across restart. Full P4 gate remains pending P3 integration (all-status CSV and all-five-event triggers); branch intentionally leaves P3 stubs untouched.
+
+Historical P4-branch gate placeholder preserved during P3 merge:
+| P3 Money + queue | | |
+
+2026-12-05 P4 integration: merged origin/master into p4-edge, retaining both append-only histories and master's P3 modules verbatim. Rebuilt isolated stack on port 8081. Both previously blocked check-in-dependent P4 tests passed (2 passed in 1.32s).
+2026-12-05 P4 integration gate green: 206 passed, 3 Docker tests skipped in 277.27s; separate GATEHOUSE_DOCKER_TESTS=1 run passed all 3 in 50.42s (209 total). Includes both formerly blocked check-in tests and focused F7 refund webhook replay/failure coverage. Reconcile returned zero rows. No P4 app fixes required after merge; protected P3 modules match origin/master.
+
+Historical P4-branch Addendum B status preserved during the master merge:
+| B: Promo codes, transfers, seats and fees | during P3 (saved to `docs/addenda/B.md`) | not yet: P3 prepared it with per-ticket `refunded_cents` (migration 003, DECISIONS 87) | | |

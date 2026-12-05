@@ -594,3 +594,17 @@ Full plan: `docs/plans/PB.md`. Built in 4 slices (PB1 fees and tax, PB2 promo co
 - Single writers: counters and seat states only in `app/inventory/service.py`; promo `redemptions` and `promo_redemptions` only in `app/promos/service.py`.
 - Promo routes use `visibility.load_access` + `load_event`, then the promo scoped by event (404), then `access.require` (403). Ticket routes are holder-only (anyone else 404). The seat map is public (published events only).
 - DB backstops: `redemptions <= max_redemptions` CHECK; partial unique `(promo_code_id, user_id) WHERE active`; partial unique `tickets(seat_id) WHERE status <> 'void'`; seat `state = 'available'` iff no order.
+R5 (priority), R6 (cross-tenant) and R9 (pagination) also cover the 7 team routes from PA.
+
+## P4 + Addendum B integration traceability
+
+The merged contract extends the historical P4 rows above with Addendum B's seat column, pricing fields and sixth webhook type. Both branch histories remain recorded.
+
+| # | Rule | Test | Phase |
+|---|---|---|---|
+| MB1 | Subscribe to `ticket.transferred`, alone or with all six types; payload has ticket without code plus from/to email and follows current lead scope | `test_transfer_webhook_subscription_payload_seat`, `test_transfer_webhooks_follow_lead_scope`, `test_webhook_subscribes_to_all_six_event_types` | P4 + B |
+| MB2 | Seated import rows are errors; unseated comps have zero price/fee/tax, null seat and atomic inventory capacity | `test_csv_rejects_seated_rows_and_imports_zero_cost_comp_tickets`, `test_seated_only_csv_rows_are_errors_even_when_sold_out`, `test_import_capacity_atomic_with_seated_row_errors` | P4 + B |
+| MB3 | Attendees show ticket seat and current holder; shared ticket columns retain all response fields | `test_attendee_list_seats_and_current_holder` | P4 + B |
+| MB4 | Export columns are ticket_id,email,name,ticket_type,seat,status,checked_in_at; current holder, every status, no codes and safe cells | `test_csv_export_seat_column_current_holder_and_all_statuses`, `test_export_safe` | P4 + B |
+
+The merge also verifies callback credential privacy with `test_webhook_query_token_absent_from_logs`: a real transfer webhook delivers to a token-bearing URL, and the token must be absent from app logs.

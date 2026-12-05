@@ -118,6 +118,14 @@ the spec wins, then the CLAUDE.md amendments, then the plan.
 70. **Team roles** can't be changed in place (there is no PATCH route): remove the member and add them again.
 71. **Depth** is stored on each team, with DB CHECKs (`depth` 1-5, root iff depth 1) and same-org composite foreign keys as backstops. `reconcile.sql` also checks `child.depth = parent.depth + 1`.
 
+## P4 edge
+- Webhook leases last 15 seconds and carry a fencing token, so a reclaimed lease cannot be completed by an older worker. HTTP is at least once; the logical event id remains stable across recovery.
+- A five-second absolute deadline covers DNS, TLS and response headers. Response bodies are never consumed. DNS cancellation abandons only the resolver thread; no request is sent after cancellation.
+- Allowlist comparison ignores case only. Unresolvable registration targets are accepted per PLAN section 5 and rejected during delivery until resolvable.
+- Multipart envelopes have 64 KiB overhead allowance; exact file-size limits are checked after bounded body streaming by the existing HTTP wrapper.
+- CSV imports reuse inventory.reserve(paid=True) without modifying inventory code. Imports lock the event before ticket types; duplicate ticket type names select the oldest exact trimmed match.
+- This P4 branch starts from P2/PA with P3 stubs. All-status CSV and all-five-trigger webhook tests intentionally require P3 and remain unmodified.
+- Plain non-lead staff receive 403 for existing in-org webhook resources; leads remain restricted to their own webhook IDs (404 for others). Resource lookup still precedes role checking.
 ## Plan conflicts (P3)
 
 | # | Plan said | We do | Why |
@@ -205,3 +213,15 @@ the spec wins, then the CLAUDE.md amendments, then the plan.
 123. **Freed seats:** a seat freed by a refund, an expiry or a cancellation becomes `available`, unless someone is on the waitlist. In that case the first person in line gets a pending order for the freed seat (the lowest-in-creation-order available seat), or a paid order with its ticket if that seat's total is 0. Event cancellation makes every seat of the event `available` (nothing can be bought anyway).
 
 124. **PB4 test contract updates:** existing exact shape helpers gain seated, item seats and ticket seat per Addendum B; unseated item literals gain seats: null. All prior behavioral assertions remain. Attendee/CSV route implementation remains P4, as the PB plan merge items specify. ST1-ST9 rows were already present in PLAN §8 at handoff.
+## P3/P4 branch integration
+- Merge preserves all entries from both branches in serializers, decisions, plan and harness log. Orders, refunds, waitlist, inventory and check-in are exactly origin/master's versions at merge time.
+- Addendum B remains Claude's work on master; this branch validates the merged P3/P4 contract and adds focused F7 refund-delivery coverage only.
+
+
+## P4 + Addendum B merge
+125. **Merge preservation:** retain both branches' serializer functions, decisions, traceability and harness history; master retains orders, refunds, waitlist, inventory, check-in, promos, transfers and seat code. No duplicate numbered decisions required renumbering. Compose keeps `${APP_PORT:-8080}:8080`.
+126. **Transfer subscriptions:** webhook create accepts all six known event types, including all six in one subscription. The existing transfer service emits `{ticket without code, from_email, to_email}` through `emit(event_id=...)`, preserving transactional lead filtering.
+127. **Seated CSV rows:** report each seated ticket type row in `errors`, preserving valid unseated rows. Complimentary tickets explicitly store zero price, fee and tax and null seat; all capacity changes continue through `inventory.reserve` under the event/type locks.
+128. **Attendee/export integration:** select shared `orders.service.TICKET_COLUMNS` for attendee tickets and export; both show the current holder. CSV adds `seat` after `ticket_type`, retaining safe-cell escaping and excluding codes. Existing P4 six-column test assertions are extended to seven columns only because Addendum B changes that contract; all safety assertions remain.
+
+129. **Callback URL log privacy:** HTTPX informational request logging is suppressed in webhook delivery because its full URLs can contain query credentials. The sender continues to discard exception text and never logs payloads, headers or signing secrets. A transfer-delivery regression asserts a callback token never reaches app logs.
