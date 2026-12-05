@@ -15,6 +15,7 @@ from app.core.errors import conflict, forbidden, not_found, validation
 from app.core.timeutil import local_to_utc, parse_local, parse_utc, zone
 from app.inventory import service as inventory
 from app.orders import service as orders
+from app.promos import service as promos
 from app.refunds import service as refunds
 from app.teams import service as teams
 from app.waitlist import service as waitlist
@@ -213,8 +214,8 @@ def cancel_event(db: Connection, org_id, event_id) -> dict:
         e=event_id,
     )
     execute(db, "UPDATE events SET status = 'cancelled' WHERE id = :e", e=event_id)
-    execute(db, "UPDATE orders SET status = 'cancelled' WHERE event_id = :e AND status = 'pending'",
-            e=event_id)
+    cancelled = all_rows(db, "UPDATE orders SET status = 'cancelled'"
+                             " WHERE event_id = :e AND status = 'pending' RETURNING id", e=event_id)
     voided = all_rows(
         db,
         "UPDATE tickets SET status = 'void', refunded_cents = price_cents + fee_cents + tax_cents"
@@ -224,6 +225,7 @@ def cancel_event(db: Connection, org_id, event_id) -> dict:
     tt_ids = [r["id"] for r in all_rows(db, "SELECT id FROM ticket_types WHERE event_id = :e",
                                         e=event_id)]
     tts = inventory.lock_ticket_types(db, tt_ids)
+    promos.release(db, [r["id"] for r in cancelled])  # after the ticket types (DECISIONS P-10)
     waitlist.clear_event(db, tt_ids)  # nobody is promoted from a cancelled event
 
     per_order: dict[str, list] = {}

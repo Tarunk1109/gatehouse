@@ -60,7 +60,7 @@ def create_order(ctx):
     body = ctx.json(OrderCreateBody)
     key = ctx.idempotency_key()
     lines = _merge_lines(body)
-    status, payload = service.create_order(ctx.db, user, event_id, key, lines)
+    status, payload = service.create_order(ctx.db, user, event_id, key, lines, body.promo_code)
     return json_response(status, payload)
 
 

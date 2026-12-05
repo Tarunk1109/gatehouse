@@ -104,6 +104,7 @@ def order(row: dict, items: list[dict]) -> dict:
         "expires_at": fmt(row["expires_at"]),
         "paid_at": fmt(row["paid_at"]),
         "card_last4": row["card_last4"],
+        "promo_code": row["promo_code"],
         "created_at": fmt(row["created_at"]),
     }
 
@@ -189,6 +190,23 @@ def ledger_summary(gross_cents: int, refunded_cents: int, fees_cents: int = 0,
         "net_cents": int(gross_cents) - int(refunded_cents),
         "fees_cents": int(fees_cents),
         "tax_cents": int(tax_cents),
+    }
+
+
+def promo_code(row: dict) -> dict:
+    return {
+        "id": str(row["id"]),
+        "event_id": str(row["event_id"]),
+        "code": row["code"],
+        "discount_type": row["discount_type"],
+        "discount_value": int(row["discount_value"]),
+        "max_redemptions": int(row["max_redemptions"]) if row["max_redemptions"] is not None else None,
+        "redemptions": int(row["redemptions"]),
+        "ticket_type_ids": [str(t) for t in row["ticket_type_ids"]],
+        "starts_at": fmt(row["starts_at"]),
+        "ends_at": fmt(row["ends_at"]),
+        "active": bool(row["active"]),
+        "created_at": fmt(row["created_at"]),
     }
 
 

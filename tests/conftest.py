@@ -470,6 +470,7 @@ ORDER_KEYS = {
     "paid_at", "card_last4", "created_at",
 }
 ORDER_KEYS |= {"subtotal_cents", "discount_cents", "fees_cents", "tax_cents"}  # Addendum B (DECISIONS 89/90)
+ORDER_KEYS |= {"promo_code"}  # Addendum B PB2: upper-case code or null (DECISIONS 103)
 ORDER_ITEM_KEYS = {"ticket_type_id", "quantity", "unit_price_cents"}
 ORDER_ITEM_KEYS |= {"unit_discount_cents", "unit_fee_cents", "unit_tax_cents"}  # Addendum B (DECISIONS 89/90)
 TICKET_KEYS = {
@@ -582,6 +583,8 @@ def assert_order_shape(order, status: str | None = None, event_id: str | None = 
         if order[k] is not None:
             assert_ts(order[k])
     assert order["card_last4"] is None or isinstance(order["card_last4"], str), order
+    pc = order["promo_code"]  # PB2 (DECISIONS 103)
+    assert pc is None or (isinstance(pc, str) and PROMO_CODE_RE.match(pc)), f"bad promo_code {pc!r}"
     assert_ts(order["created_at"])
     if status is not None:
         assert order["status"] == status, order
@@ -1205,3 +1208,109 @@ def assert_no_5xx(results, label: str) -> None:
     assert not errors, f"{label}: {len(errors)} requests raised, e.g. {errors[0]!r}"
     bad = [r for r in results if r.status_code >= 500]
     assert not bad, f"{label}: {len(bad)} 5xx responses, e.g. {bad[0].status_code} {bad[0].text[:300]}"
+
+
+# --------------------------------------------------------------------------
+# Addendum B PB2: promo code helpers
+# --------------------------------------------------------------------------
+
+PROMO_KEYS = {                                                                   # DECISIONS 94
+    "id", "event_id", "code", "discount_type", "discount_value", "max_redemptions",
+    "redemptions", "ticket_type_ids", "starts_at", "ends_at", "active", "created_at",
+}
+PROMO_CODE_RE = re.compile(r"^[A-Z0-9-]{4,32}$")   # returned codes are upper case
+
+
+def new_code(prefix: str = "P") -> str:
+    """A fresh, valid, upper-case promo code (letters, digits, hyphen; 4-32 chars)."""
+    return f"{prefix}-{unique_suffix(10).upper()}"
+
+
+def promo_url(org_id: str, event_id: str, promo_id: str | None = None) -> str:
+    base = f"/api/orgs/{org_id}/events/{event_id}/promo-codes"
+    return f"{base}/{promo_id}" if promo_id else base
+
+
+def post_promo(client: httpx.Client, token: str | None, org_id: str, event_id: str,
+               body=None, **fields) -> httpx.Response:
+    """POST .../promo-codes. Without `body`, sends a valid default body with `fields` merged in."""
+    if body is None:
+        body = {"code": new_code(), "discount_type": "percent", "discount_value": 10, **fields}
+    headers = auth(token) if token else {}
+    return client.post(promo_url(org_id, event_id), json=body, headers=headers)
+
+
+def patch_promo(client: httpx.Client, token: str | None, org_id: str, event_id: str,
+                promo_id: str, body) -> httpx.Response:
+    headers = auth(token) if token else {}
+    return client.patch(promo_url(org_id, event_id, promo_id), json=body, headers=headers)
+
+
+def assert_promo_shape(promo, event_id: str | None = None, code: str | None = None) -> dict:
+    """Assert a promo code object (DECISIONS 94) and return it."""
+    assert isinstance(promo, dict) and set(promo.keys()) == PROMO_KEYS, (
+        f"promo keys must be {PROMO_KEYS}: {promo!r}"
+    )
+    assert isinstance(promo["id"], str) and UUID4_RE.match(promo["id"]), promo
+    assert isinstance(promo["event_id"], str) and promo["event_id"], promo
+    assert isinstance(promo["code"], str) and PROMO_CODE_RE.match(promo["code"]), promo
+    assert promo["discount_type"] in ("percent", "amount"), promo
+    assert_int(promo["discount_value"], "discount_value")
+    assert promo["discount_value"] >= 1, promo
+    if promo["discount_type"] == "percent":
+        assert promo["discount_value"] <= 100, promo
+    assert promo["max_redemptions"] is None or assert_int(promo["max_redemptions"], "max_redemptions") >= 1, promo
+    assert_int(promo["redemptions"], "redemptions")
+    assert promo["redemptions"] >= 0, promo
+    if promo["max_redemptions"] is not None:
+        assert promo["redemptions"] <= promo["max_redemptions"], f"redemptions above max: {promo!r}"
+    tts = promo["ticket_type_ids"]
+    assert isinstance(tts, list) and all(isinstance(x, str) for x in tts), promo
+    assert len(set(tts)) == len(tts), promo
+    starts = assert_ts(promo["starts_at"]) if promo["starts_at"] is not None else None
+    ends = assert_ts(promo["ends_at"]) if promo["ends_at"] is not None else None
+    if starts is not None and ends is not None:
+        assert ends > starts, promo
+    assert type(promo["active"]) is bool, promo
+    assert_ts(promo["created_at"])
+    if event_id is not None:
+        assert promo["event_id"] == event_id, promo
+    if code is not None:
+        assert promo["code"] == code, promo
+    return promo
+
+
+def create_promo(client: httpx.Client, token: str, org_id: str, event_id: str, **fields) -> dict:
+    """Create a promo code (default: percent 10, fresh code) and return it. Asserts 201."""
+    r = post_promo(client, token, org_id, event_id, **fields)
+    assert r.status_code == 201, f"create promo failed: {r.status_code} {r.text}"
+    assert_json(r)
+    body = r.json()
+    assert isinstance(body, dict) and set(body.keys()) == {"promo_code"}, body
+    return assert_promo_shape(body["promo_code"], event_id=event_id)
+
+
+def list_promos(client: httpx.Client, token: str, org_id: str, event_id: str) -> list[dict]:
+    """Every promo code of an event (all pages), oldest first; each shape-checked."""
+    pages = walk_pages(client, promo_url(org_id, event_id), headers=auth(token), limit=100)
+    return [assert_promo_shape(p, event_id=event_id) for page in pages for p in page["items"]]
+
+
+def promo_by_id(client: httpx.Client, token: str, org_id: str, event_id: str, promo_id: str) -> dict:
+    found = [p for p in list_promos(client, token, org_id, event_id) if p["id"] == promo_id]
+    assert len(found) == 1, f"promo {promo_id} not listed exactly once: {found!r}"
+    return found[0]
+
+
+def redemptions(client: httpx.Client, token: str, org_id: str, event_id: str, promo_id: str) -> int:
+    """The promo's current `redemptions`, read from the list route."""
+    return promo_by_id(client, token, org_id, event_id, promo_id)["redemptions"]
+
+
+def post_promo_order(client: httpx.Client, token: str | None, event_id: str, items,
+                     code=..., key: str | bytes | None = "auto") -> httpx.Response:
+    """POST /api/events/{id}/orders with `promo_code` (code=... omits the field, None sends null)."""
+    body = {"items": items}
+    if code is not ...:
+        body["promo_code"] = code
+    return post_order(client, token, event_id, items, key=key, body=body)

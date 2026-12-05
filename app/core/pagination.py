@@ -16,10 +16,10 @@ from app.settings import settings
 DEFAULT_LIMIT = 50
 MAX_LIMIT = 100
 MAX_SEQ = 2**63 - 1
-_DIGITS = re.compile(r"^[0-9]+$")
+_DIGITS = re.compile(r"\A[0-9]+\Z")
 # payload "." signature, both unpadded base64url. The signature is a truncated
 # HMAC-SHA256 under a persistent server secret, so only issued cursors decode.
-_CURSOR_RE = re.compile(r"^([A-Za-z0-9_-]{1,40})\.([A-Za-z0-9_-]{22})$")
+_CURSOR_RE = re.compile(r"\A([A-Za-z0-9_-]{1,40})\.([A-Za-z0-9_-]{22})\Z")
 _SIG_BYTES = 16
 
 

@@ -17,6 +17,7 @@ from app.events import routes as events
 from app.ledger import routes as ledger
 from app.orders import routes as orders
 from app.orgs import routes as orgs
+from app.promos import routes as promos
 from app.refunds import routes as refunds
 from app.settings import settings
 from app.teams import routes as teams
@@ -37,6 +38,7 @@ ROUTERS: tuple[list[Route], ...] = (
     orgs.ROUTES,
     teams.ROUTES,
     events.ROUTES,
+    promos.ROUTES,
     orders.ROUTES,
     refunds.ROUTES,
     ledger.ROUTES,

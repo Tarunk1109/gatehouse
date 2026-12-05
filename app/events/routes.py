@@ -142,7 +142,7 @@ def patch_ticket_type(ctx):
 
 # ---------------------------------------------------------------- public catalogue
 
-_SLUG_RE = re.compile(r"^[a-z0-9-]{3,40}$")
+_SLUG_RE = re.compile(r"\A[a-z0-9-]{3,40}\Z")
 
 # Public routes never call ctx.user(): the Authorization header is ignored.
 

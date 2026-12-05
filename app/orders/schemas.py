@@ -16,6 +16,8 @@ class OrderLine(StrictModel):
 
 class OrderCreateBody(StrictModel):
     items: Annotated[list[OrderLine], Field(min_length=1, max_length=MAX_LINES)]
+    # Any string: one that can't be a code is 400 invalid_promo_code (DECISIONS 99).
+    promo_code: text(0, 200) | None = None
 
 
 class PayBody(StrictModel):

@@ -127,7 +127,7 @@ def load_org_order(ctx, access: Access, path_name: str = "order_id") -> dict:
         ctx.db,
         "SELECT o.id, o.seq, o.user_id, o.event_id, o.org_id, o.subtotal_cents, o.discount_cents,"
         " o.fees_cents, o.tax_cents, o.total_cents, o.status,"
-        " o.expires_at, o.paid_at, o.card_last4, o.created_at, e.team_id,"
+        " o.expires_at, o.paid_at, o.card_last4, o.promo_code, o.created_at, e.team_id,"
         " event_led(e.team_id, :lead_all, CAST(:lead_teams AS uuid[])) AS led"
         " FROM orders o JOIN events e ON e.id = o.event_id"
         " WHERE o.id = :id AND o.org_id = :org"

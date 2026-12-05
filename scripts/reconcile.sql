@@ -157,4 +157,25 @@ SELECT 'refund fee/tax parts <> its tickets', r.id::text,
        SELECT CASE WHEN r.reason = 'event_cancelled' THEN coalesce(sum(t.fee_cents), 0) ELSE 0 END AS fee,
               coalesce(sum(t.tax_cents), 0) AS tax
          FROM tickets t WHERE t.refund_id = r.id) x
- WHERE r.fee_cents <> x.fee OR r.tax_cents <> x.tax;
+ WHERE r.fee_cents <> x.fee OR r.tax_cents <> x.tax
+-- Addendum B, PB2: promo codes
+UNION ALL
+SELECT 'promo redemptions <> live redemption rows', p.id::text,
+       format('redemptions=%s live=%s', p.redemptions,
+              (SELECT count(*) FROM promo_redemptions r WHERE r.promo_code_id = p.id AND r.active))
+  FROM promo_codes p
+ WHERE p.redemptions <> (SELECT count(*) FROM promo_redemptions r
+                          WHERE r.promo_code_id = p.id AND r.active)
+UNION ALL
+SELECT 'live redemption on an order that expired or was cancelled', r.order_id::text, o.status
+  FROM promo_redemptions r JOIN orders o ON o.id = r.order_id
+ WHERE r.active AND o.status IN ('expired', 'cancelled')
+UNION ALL
+SELECT 'released redemption on an order that is pending or was paid', r.order_id::text, o.status
+  FROM promo_redemptions r JOIN orders o ON o.id = r.order_id
+ WHERE NOT r.active AND o.status NOT IN ('expired', 'cancelled')
+UNION ALL
+SELECT 'order with a promo code but no redemption row', o.id::text, o.promo_code
+  FROM orders o
+ WHERE o.promo_code_id IS NOT NULL
+   AND NOT EXISTS (SELECT 1 FROM promo_redemptions r WHERE r.order_id = o.id);

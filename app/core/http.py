@@ -39,7 +39,7 @@ log = logging.getLogger("gatehouse")
 JSON_MAX_BYTES = 1024 * 1024
 _DRAIN_LIMIT = 16 * 1024 * 1024  # stop reading an oversize body after this much
 _MAX_ATTEMPTS = 3
-_IDEM_RE = re.compile(r"^[\x20-\x7e]{1,255}$")
+_IDEM_RE = re.compile(r"\A[\x20-\x7e]{1,255}\Z")
 
 SECURITY_HEADERS = {
     "Cache-Control": "no-store",

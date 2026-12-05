@@ -18,6 +18,7 @@ from app.core.security import new_ticket_code, sha256_hex
 from app.inventory import service as inventory
 from app.ledger import service as ledger
 from app.orders import pricing
+from app.promos import service as promos
 from app.settings import settings
 from app.webhooks.outbox import emit
 
@@ -27,7 +28,7 @@ DECLINED_CARD = "4000000000000002"
 # Column lists shared by every SELECT that feeds serializers.order / serializers.ticket.
 ORDER_COLUMNS = (
     "id, seq, user_id, event_id, org_id, subtotal_cents, discount_cents, fees_cents, tax_cents,"
-    " total_cents, status, expires_at, paid_at, card_last4, created_at"
+    " total_cents, status, expires_at, paid_at, card_last4, promo_code, created_at"
 )
 TICKET_COLUMNS = (
     "id, seq, order_id, event_id, ticket_type_id, holder_email, holder_name, code,"
@@ -129,14 +130,16 @@ def _end_pending(db: Connection, order: dict, status: str) -> dict:
     else:
         execute(db, "UPDATE orders SET status = 'cancelled' WHERE id = :id", id=order["id"])
     inventory.release(db, tts, lines, sold=False)
+    promos.release(db, [order["id"]])  # after the ticket types (DECISIONS P-10)
     return load_order(db, order["id"])
 
 
 # ---------------------------------------------------------------- T1 create (and shared idempotency helpers)
 
-def _fingerprint(event_id: str, lines: dict[str, int]) -> str:
+def _fingerprint(event_id: str, lines: dict[str, int], promo_code: str | None) -> str:
     merged = ",".join(f"{tt}:{qty}" for tt, qty in sorted(lines.items()))
-    return sha256_hex(f"order|{event_id}|{merged}")
+    promo = f"|promo:{promo_code.upper()}" if promo_code is not None else ""
+    return sha256_hex(f"order|{event_id}|{merged}{promo}")
 
 
 def load_key(db: Connection, user_id, key: str) -> dict | None:
@@ -170,21 +173,23 @@ def store_response(db: Connection, user_id, key: str, status: int, body: dict) -
 
 
 def insert_order(db: Connection, user_id, event_id, org_id, sums: dict, free: bool, *,
-                 key: str | None = None, source: str = "checkout") -> dict:
+                 key: str | None = None, source: str = "checkout", promo: dict | None = None) -> dict:
     """A free order is paid on the spot; otherwise pending with a hold of ORDER_HOLD_SECONDS."""
     return one(
         db,
         "INSERT INTO orders (user_id, event_id, org_id, subtotal_cents, discount_cents, fees_cents,"
-        " tax_cents, total_cents, status, paid_at, expires_at, idempotency_key, source)"
+        " tax_cents, total_cents, status, paid_at, expires_at, idempotency_key, source,"
+        " promo_code_id, promo_code)"
         " VALUES (:u, :e, :org, :sub, :disc, :fees, :tax, :t,"
         " CASE WHEN :free THEN 'paid' ELSE 'pending' END,"
         " CASE WHEN :free THEN now() END,"
         " CASE WHEN :free THEN NULL"
         "      ELSE now() + make_interval(secs => CAST(:hold AS double precision)) END,"
-        " :k, :src) RETURNING id",
+        " :k, :src, :pid, :pcode) RETURNING id",
         u=user_id, e=event_id, org=org_id, sub=sums["subtotal_cents"],
         disc=sums["discount_cents"], fees=sums["fees_cents"], tax=sums["tax_cents"],
         t=sums["total_cents"], free=free, hold=settings.order_hold_seconds, k=key, src=source,
+        pid=promo["id"] if promo else None, pcode=promo["code"] if promo else None,
     )
 
 
@@ -208,10 +213,10 @@ def _on_sale(tt: dict, now) -> bool:
 
 
 def create_order(db: Connection, user: dict, event_id: str, key: str,
-                 lines: dict[str, int]) -> tuple[int, dict]:
+                 lines: dict[str, int], promo_code: str | None = None) -> tuple[int, dict]:
     """PLAN §4.2 T1 steps 3-12. Returns (status, body); a replay returns the stored pair."""
-    # 3-4. Fingerprint, then look for a committed twin.
-    fp = _fingerprint(event_id, lines)
+    # 3-4. Fingerprint (the promo code is part of the body), then look for a committed twin.
+    fp = _fingerprint(event_id, lines, promo_code)
     stored = load_key(db, user["id"], key)
     key_conflict = False
     if stored is not None:
@@ -231,6 +236,9 @@ def create_order(db: Connection, user: dict, event_id: str, key: str,
     for tt in found:
         if lines[str(tt["id"])] > tt["max_per_order"]:
             raise ApiError(400, "max_per_order_exceeded")
+
+    # 5b. Promo code, unlocked: unknown, inactive, outside its window or not applicable (400).
+    promo = promos.find_usable(db, event_id, promo_code, lines) if promo_code is not None else None
 
     # 6. Same key, different body.
     if key_conflict:
@@ -262,14 +270,19 @@ def create_order(db: Connection, user: dict, event_id: str, key: str,
     if any(not _on_sale(tts[tt_id], event["db_now"]) for tt_id in lines):
         raise conflict("sales_closed")
     units = {tt_id: pricing.unit(tts[tt_id]["price_cents"], tts[tt_id]["fee_cents"],
-                                 event["tax_rate_bps"])
+                                 event["tax_rate_bps"],
+                                 promo if promo is not None and promos.eligible(promo, tt_id) else None)
              for tt_id in lines}
     sums = pricing.totals(units, lines)
     free = sums["total_cents"] == 0  # a price-0 ticket with a fee is not free
     inventory.reserve(db, tts, lines, paid=free)
+    if promo is not None:
+        promo = promos.claim(db, promo["id"], user["id"])  # locked after the ticket types
 
     # 11. Pending order with a hold, or a free order paid on the spot.
-    row =insert_order(db, user["id"], event_id, event["org_id"], sums, free, key=key)
+    row = insert_order(db, user["id"], event_id, event["org_id"], sums, free, key=key, promo=promo)
+    if promo is not None:
+        promos.record(db, promo, user["id"], row["id"])
     for tt_id in sorted(lines, key=lambda t: tts[t]["seq"]):
         insert_item(db, row["id"], tt_id, lines[tt_id], units[tt_id])
     order = load_order(db, row["id"])

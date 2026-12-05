@@ -37,7 +37,7 @@ def text(min_length: int = 0, max_length: int = 10_000, strip: bool = False):
 
 SafeStr = text()
 
-_EMAIL_RE = re.compile(r"^[^@\s\x00-\x1f\x7f]+@[^@\s\x00-\x1f\x7f]+\.[^@\s\x00-\x1f\x7f]+$")
+_EMAIL_RE = re.compile(r"\A[^@\s\x00-\x1f\x7f]+@[^@\s\x00-\x1f\x7f]+\.[^@\s\x00-\x1f\x7f]+\Z")
 MAX_EMAIL_LENGTH = 254
 
 
