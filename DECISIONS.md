@@ -85,3 +85,35 @@ the spec wins, then the CLAUDE.md amendments, then the plan.
 48. **Order lists:** `/me/orders` (the caller's orders) and `/orgs/{orgId}/orders` (owner or staff) return order objects of every status, oldest first. `/me/tickets` returns tickets of every status (including complimentary tickets) whose `holder_email` is the caller's email, oldest first.
 49. **Expiry sweeper:** runs every 250 ms in each worker process; it locks the event `FOR SHARE SKIP LOCKED` and the order `FOR NO KEY UPDATE SKIP LOCKED`, re-checks `pending` and `expires_at <= now()`, then expires the order and releases the hold. A GET may show `pending` for up to about a second after expiry.
 50. **`reconcile.sql`** is written by the builder, not the test-writer, because it needs the schema, which the test-writer may not read. It returns one row per violated invariant (PLAN §4.7) and nothing when healthy.
+
+## Plan conflicts (Addendum A)
+
+| # | Plan said | We do | Why |
+|---|---|---|---|
+| P-5 | `emit(db, org_id, type, data)` is a frozen contract (PLAN §1) | `emit(db, org_id, type, data, *, event_id)`: `event_id` is a required keyword | Addendum A filters lead webhooks by the event's team when the event fires. A required keyword makes a P3/P4 call that forgets it fail loudly instead of silently over-delivering. |
+| P-6 | Lock order: key > org > event > ... (PLAN §4.2) | Unchanged order, but the org row is now also taken by team tree changes and team membership changes (`FOR NO KEY UPDATE`) and by event writes that set `team_id` (`FOR SHARE`) | Serializes all tree changes per org, so concurrent moves can't form a cycle or exceed depth 5, and a team can't be deleted while an event is being assigned to it. |
+| P-7 | Build order P3 next (PLAN §3) | Phase PA (Addendum A) runs before P3 | P3/P4 routes are built on the visibility helper from the start. Plan: `docs/plans/PA.md`. |
+
+## Teams (Addendum A, phase PA)
+
+51. **Shapes:** a team is `{"team": {id, org_id, name, parent_team_id, created_at}}`; team list items are the same object, flat. Team member list items are `{user, role}`. Adding a team member returns `201 {team_id, user, role}`. Every event object, including on public routes, carries `team_id` (null for no team).
+52. **Team names** are 1 to 200 characters after trimming and need not be unique, even among siblings.
+53. **Team PATCH body** must contain `name`, `parent_team_id` or both ("either, or both"): `{}` is 400. `parent_team_id: null` makes the team a root. `name: null` is 400. Moving a team under its current parent is a no-op.
+54. **Ids inside a body** (`parent_team_id`, event `team_id`, team member `user_id`): the body is shape-validated first (400 for wrong types or unknown fields), then the id is looked up; a malformed or unknown id, or one from another org, is 404. Same pattern as decision 21.
+55. **Team create check order:** org 404 > caller is neither owner nor lead of any team 403 > body 400 > parent 404 > root needs owner, child needs the caller to lead the parent or an ancestor (403) > `team_too_deep` 400.
+56. **Cycle before depth:** on PATCH, `team_cycle` (new parent is the team or a descendant) is checked before `team_too_deep`. Depth counts the moved team's whole subtree: the deepest descendant must stay at level 5 or above.
+57. **`team_not_empty`** counts child teams and events in any status (including cancelled).
+58. **"That subtree"** for a lead adding members means the union of the subtrees the lead leads: the target team must be in it, and the user must already belong to some team in it. A user in no team, or only in teams outside it, gives 403.
+59. **Team member add check order:** team 404 > caller is neither owner nor lead over this team 403 > body 400 > `user_id` not an org member 404 > lead limits 403 > `role` not `lead`/`member` 400 > `already_member` 409. This mirrors decision 21 (target lookup before role value).
+60. **Team member remove check order:** team 404 > user not in that team 404 > caller is neither owner nor lead over this team, or (for a lead) it is the user's last team in the org, 403. A lead removing itself follows the same rule.
+61. **Who is a lead:** someone who holds the `lead` role in at least one team of the org right now. Lead-only routes (ledger, webhooks) are 403 for staff who lead nothing, including former leads. A lead whose subtree has no events gets an empty ledger with a zero summary.
+62. **Webhook ownership:** a webhook created by an org owner is org-wide forever, even if its creator is later demoted. A webhook created by a lead belongs to that lead forever, even if the lead later becomes an owner. Owners list and delete every webhook in the org, including leads'. Another user's webhook is 404 to a lead.
+63. **Lead webhook filtering** is evaluated inside the transaction of the action that fires the event, against the event's team and the lead's lead memberships at that moment. Deleting a team or removing the lead does not delete the lead's webhooks.
+64. **Moving an event:** sending `team_id` equal to the current value is a no-op and needs no move right. Otherwise the owner can move freely; a lead must lead both the current team and the new one; an event with no team can only be moved by an owner (nobody leads it); a lead can't set null.
+65. **Demotion:** an owner demoted to staff who belongs to teams is restricted to covered events immediately.
+66. **Team lists** (teams, team members) are visible to every org member and are not filtered by event visibility.
+67. **Visibility timing:** visibility is computed once per request at the start of the handler, and recomputed under the org lock for team management and for event writes that set `team_id`. A concurrent move applies from the next request.
+68. **Orders and visibility:** the buyer always sees and acts on their own order (rule 9). A non-buyer member who can't see the order's event gets 404 on GET, pay and cancel; one who can see it gets 200 on GET and 403 on pay and cancel.
+69. **No-team events are led by nobody,** so refunds on them are owner-only, and they never appear in a lead's ledger.
+70. **Team roles** can't be changed in place (there is no PATCH route): remove the member and add them again.
+71. **Depth** is stored on each team, with DB CHECKs (`depth` 1-5, root iff depth 1) and same-org composite foreign keys as backstops. `reconcile.sql` also checks `child.depth = parent.depth + 1`.

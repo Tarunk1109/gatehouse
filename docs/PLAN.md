@@ -472,6 +472,30 @@ Agent C implements these names. Phase is when the test must be green.
 | N1 | p95 under 500 ms at 50 clients on seeded data | `scripts/load.py` | P5 |
 | N2 | No secrets in logs or responses | `test_no_secrets_in_logs` | P5 |
 | N3 | No hardcoded credentials | gitleaks | P5 |
+| TA1 | Root team owner-only (staff and lead 403); 201 `{team}` with `id`, `name`, `parent_team_id` | `test_team_create_root_owner_only` | PA |
+| TA2 | Lead of the parent or of an ancestor creates a child team; other members 403; parent from another org 404 | `test_team_create_child_lead` | PA |
+| TA3 | Team list and team member list for any org member, paginated; outsider 404 | `test_team_lists` | PA |
+| TA4 | Team PATCH and DELETE owner-only (lead 403); rename and reparent | `test_team_patch_delete_owner_only` | PA |
+| TA5 | Depth 5: creating or moving so that any team would be at level 6 gives 400 `team_too_deep` | `test_team_depth_limit` | PA |
+| TA6 | Parent set to the team itself or a descendant gives 400 `team_cycle` | `test_team_cycle` | PA |
+| TA7 | Delete with child teams or events gives 409 `team_not_empty`; delete removes memberships | `test_team_delete_rules` | PA |
+| TA8 | Joining a team requires org membership (404); add 201 `{team_id, user, role}`; duplicate 409 `already_member` whatever the role; removing a non-member of the team 404 | `test_team_member_add_remove` | PA |
+| TA9 | A lead manages members only in its subtree, and only users already in a team of that subtree; adding a first team or removing a last team is owner-only (403, a lead removing itself included) | `test_team_lead_member_limits` | PA |
+| TA10 | Removing a user from the org removes them from all teams; leaving the last team restores access to every event | `test_team_membership_lifecycle` | PA |
+| TA11 | Visibility: staff in no team see every event; staff in teams see no-team events and their subtrees' events; never upward or sideways | `test_team_visibility_tree` | PA |
+| TA12 | An event the staff member can't see is 404 on every route that takes the event or something inside it (event GET/PATCH/publish, ticket types, its orders via `/orders/{id}` GET/pay/cancel); visible but not allowed is 403 | `test_team_invisible_404_matrix` | PA (extended at P3/P4) |
+| TA13 | The org event list and the org order list are filtered by the same rule | `test_team_lists_filtered` | PA (attendees, CSV, ledger at P3/P4) |
+| TA14 | Event `team_id` settable on create and update, returned on every event object (public routes too); a team of another org or unknown is 404 | `test_event_team_id_field` | PA |
+| TA15 | On create, staff in teams may set no team or a team whose events they cover (else 403); staff in no team may set any team of the org | `test_event_team_create_perms` | PA |
+| TA16 | Changing an event's `team_id`: org owner, or lead of both the current and the new team; leads can't move to no team; anyone else who can see the event 403 | `test_event_team_move_perms` | PA |
+| TA17 | Owners keep full access even when in teams; public routes and buyers' own orders and tickets are unaffected | `test_team_owner_public_unaffected` | PA |
+| TA18 | Concurrent reparenting never creates a cycle or a team deeper than 5 (A under B and B under A at once: exactly one wins) | `test_team_tree_race` | PA |
+| TA19 | A lead can refund orders only for events it leads; covered but not led 403 | `test_lead_refunds` | P3 |
+| TA20 | A lead's ledger has only entries for events it leads and `summary` covers the same entries; non-lead staff 403 | `test_lead_ledger` | P3 |
+| TA21 | A lead creates, lists and deletes only its own webhooks (others 404); owners see all | `test_lead_webhooks_crud` | P4 |
+| TA22 | A lead's webhook receives only events for events it leads when they fire; nothing after its membership is removed | `test_lead_webhook_filtering` | P4 |
+
+R5 (priority), R6 (cross-tenant) and R9 (pagination) also cover the 7 team routes from PA.
 
 ## 9. Mandatory, optional, and addenda seams
 
@@ -505,3 +529,15 @@ Agent C implements these names. Phase is when the test must be green.
 5. A phase is done when its gate passes against the real container, not when the code compiles.
 6. Every judgment call goes into `DECISIONS.md` in the same commit.
 7. Do not add features, dependencies or abstractions that are not in this plan.
+## 11. Addendum A contract (teams), binding for P3 and P4
+
+Full plan: `docs/plans/PA.md`. The single visibility helper is `app/core/visibility.py`, backed by the SQL functions `team_subtree`, `event_covered` and `event_led` in `migrations/002_teams.sql`.
+
+- Every `/orgs/{orgId}/...` handler that touches events, orders, tickets, the ledger or webhooks starts with `org, access = visibility.load_access(ctx)`. `authz.load_org_member` directly is only for org, member and team routes.
+- An event in the path is loaded with `visibility.load_event(ctx, access)`; an order in the org path (refunds) with `visibility.load_org_order(ctx, access)`. Both 404 when the row is missing or the caller can't see it. Never a bare `WHERE id = :id AND org_id = :org` for these.
+- Role checks: `access.require(action)` (403). Refunds: `access.require_leads(order_row)`. Ledger: `access.require_lead_scope()`, then `event_led(e.team_id, :lead_all, CAST(:lead_teams AS uuid[]))` on both the page and the summary (`**access.params()`).
+- Lists of events or things inside events filter with `event_covered(e.team_id, :vis_all, CAST(:vis_teams AS uuid[]))`.
+- Webhooks: `access.require_lead_scope()`; create stores `lead_user_id = NULL` for an owner, else the caller; list, delete and deliveries filter `(CAST(:is_owner AS boolean) OR w.lead_user_id = :uid)`; another user's webhook is 404.
+- Check-in, attendees, CSV, covers: `load_event` then `access.require("checkin" | "attendees" | "covers.upload")`. Cancel: `load_event` then `access.require("events.cancel")`.
+- Every `emit(...)` passes `event_id=`.
+- Lock order: idempotency key > org (team tree, team membership and team-reference writes) > event > orders > tickets > ticket types > waitlist > inserts.

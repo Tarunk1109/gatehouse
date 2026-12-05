@@ -21,7 +21,7 @@ Security review is done by the `security-reviewer` subagent and by Codex Securit
 2. Handlers take the raw `Request`. No Pydantic body params, no `Depends` validation, path ids are `str`.
 3. SQL is parameterized `text()` only. Never build SQL with f-strings or concatenation.
 4. Inventory counters change only in `app/inventory/service.py`. The ledger is written only through `ledger.append`. Webhooks are created only through `emit()`. Response shapes live only in `app/serializers.py`.
-5. Lock order: idempotency key > org > event > orders (id asc) > tickets > ticket types (id asc) > waitlist > inserts. Use `FOR NO KEY UPDATE`. Use DB `now()` for every state decision, never the Python clock.
+5. Lock order: idempotency key > org > event > orders (id asc) > tickets > ticket types (id asc) > waitlist > inserts. Use `FOR NO KEY UPDATE`. Use DB `now()` for every state decision, never the Python clock. Team tree and team membership changes take the org row `FOR NO KEY UPDATE`; writes that set an event's `team_id` take it `FOR SHARE`.
 6. Another tenant's resource is always 404, never 403. Every nested lookup is scoped by its parent (`WHERE id = :id AND org_id = :org`).
 7. Never log request bodies, headers, tokens, passwords, card numbers or webhook secrets. Error messages never echo user input.
 8. Every non-2xx body is `{"error": {"code": ..., "message": ...}}`, with codes only from `app/core/errors.py`.
@@ -29,6 +29,7 @@ Security review is done by the `security-reviewer` subagent and by Codex Securit
 10. A phase is done only when its gate passes against the real container, not when the code compiles.
 11. Every judgment call goes into `DECISIONS.md` in the same commit.
 12. No features, dependencies or abstractions beyond `docs/PLAN.md`.
+13. Team visibility (Addendum A): every org route touching events, orders, tickets, the ledger or webhooks uses `app/core/visibility.py` (`load_access`, `load_event`, `load_org_order`, the `event_covered`/`event_led` SQL predicates). Invisible is 404, visible but not allowed is 403. See PLAN.md section 11.
 
 ## Plan amendments (these override docs/PLAN.md)
 - **Pagination ordering:** add `seq bigserial` to every table that is listed, and paginate on `(scope, seq)` instead of `(created_at, id)`. Rows inserted in one transaction share `now()`, so `(created_at, id)` gives a random order within a batch (tickets from one order, CSV imports). The cursor encodes `seq`.

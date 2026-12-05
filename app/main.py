@@ -19,6 +19,7 @@ from app.orders import routes as orders
 from app.orgs import routes as orgs
 from app.refunds import routes as refunds
 from app.settings import settings
+from app.teams import routes as teams
 from app.waitlist import routes as waitlist
 from app.webhooks import routes as webhooks
 from app.worker import loop
@@ -34,6 +35,7 @@ ROUTERS: tuple[list[Route], ...] = (
     [Route("GET", "/health", health)],
     auth.ROUTES,
     orgs.ROUTES,
+    teams.ROUTES,
     events.ROUTES,
     orders.ROUTES,
     refunds.ROUTES,

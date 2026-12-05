@@ -1,26 +1,31 @@
 """Events, ticket types and the public catalogue.
 
-Pipeline: auth > org, event, ticket type lookups scoped by parent (404) >
-role (403) > body (413, 400) > service (409).
+Pipeline: auth > org, event (scoped by org AND team visibility), ticket type
+lookups scoped by parent (404) > role (403) > body (413, 400) > body team_id
+(404) > team rights (403) > semantic 400s > service (409).
 """
 import re
 
 from app import serializers
-from app.core import authz
+from app.core import visibility
 from app.core.db import all_rows
-from app.core.errors import not_found
+from app.core.errors import forbidden, not_found
 from app.core.http import Route, created, ok
 from app.events import service
+from app.teams import service as teams
 from app.events.schemas import (
     EventCreateBody, EventPatchBody, TicketTypeCreateBody, TicketTypePatchBody,
 )
 
 
-def _load_event(ctx, org) -> dict:
-    event = service.load_event(ctx.db, org["id"], ctx.path_id("event_id"))
-    if event is None:
+def _body_team(ctx, org, raw: str | None):
+    """A team_id from a body: None for no team, else a team of this org (404)."""
+    if raw is None:
+        return None
+    team = teams.load_team(ctx.db, org["id"], teams.body_id(raw))
+    if team is None:
         raise not_found()
-    return event
+    return team["id"]
 
 
 def _sent(body) -> dict:
@@ -30,51 +35,68 @@ def _sent(body) -> dict:
 # ---------------------------------------------------------------- org events
 
 def create_event(ctx):
-    org, role = authz.load_org_member(ctx)
-    authz.require(role, "events.write")
+    org, access = visibility.load_access(ctx)
+    access.require("events.write")
     body = ctx.json(EventCreateBody)
-    event = service.create_event(ctx.db, org["id"], body.title, body.description, body.timezone,
-                                 body.starts_at_local, body.ends_at_local)
+    team_id = _body_team(ctx, org, body.team_id)
+    if not access.covers_team(team_id):
+        raise forbidden()  # staff in teams: no team, or a team whose events they cover
+    event = service.create_event(ctx.db, org["id"], ctx.user()["id"], body.title,
+                                 body.description, body.timezone, body.starts_at_local,
+                                 body.ends_at_local, team_id)
     return created({"event": serializers.event(event)})
 
 
 def list_events(ctx):
-    org, role = authz.load_org_member(ctx)
-    authz.require(role, "events.view")
+    org, access = visibility.load_access(ctx)
+    access.require("events.view")
     page = ctx.page()
     rows = all_rows(
         ctx.db,
-        "SELECT e.id, e.seq, e.org_id, e.title, e.description, e.timezone,"
+        "SELECT e.id, e.seq, e.org_id, e.team_id, e.title, e.description, e.timezone,"
         " e.starts_at_local, e.ends_at_local, e.starts_at, e.ends_at, e.status, e.created_at,"
         " EXISTS (SELECT 1 FROM event_covers c WHERE c.event_id = e.id) AS has_cover"
         " FROM events e WHERE e.org_id = :org AND e.seq > :after"
+        " AND event_covered(e.team_id, :vis_all, CAST(:vis_teams AS uuid[]))"
         " ORDER BY e.seq LIMIT :lim",
-        org=org["id"], after=page.after, lim=page.fetch,
+        org=org["id"], after=page.after, lim=page.fetch, **access.params(),
     )
     return ok(page.result(rows, serializers.event))
 
 
 def get_event(ctx):
-    org, role = authz.load_org_member(ctx)
-    event = _load_event(ctx, org)
-    authz.require(role, "events.view")
+    org, access = visibility.load_access(ctx)
+    event = visibility.load_event(ctx, access)
+    access.require("events.view")
     return ok(serializers.event_detail(event, service.list_ticket_types(ctx.db, event["id"])))
 
 
 def patch_event(ctx):
-    org, role = authz.load_org_member(ctx)
-    event = _load_event(ctx, org)
-    authz.require(role, "events.write")
+    org, access = visibility.load_access(ctx)
+    event = visibility.load_event(ctx, access)
+    access.require("events.write")
     fields = _sent(ctx.json(EventPatchBody))
+    if "team_id" in fields:
+        new_team = _body_team(ctx, org, fields["team_id"])
+        if _same_team(new_team, event["team_id"]):
+            del fields["team_id"]  # sending the current value is a no-op
+        elif not service.can_move_team(access, event["team_id"], new_team):
+            raise forbidden()
+        else:
+            fields["team_id"] = new_team
     service.merge_event(event, fields)  # 400s (zone, format, DST gap, order) before any 409
-    event = service.update_event(ctx.db, org["id"], event["id"], fields)
+    event = service.update_event(ctx.db, org["id"], ctx.user()["id"], event["id"], fields)
     return ok({"event": serializers.event(event)})
 
 
+def _same_team(a, b) -> bool:
+    return (str(a) if a is not None else None) == (str(b) if b is not None else None)
+
+
 def publish_event(ctx):
-    org, role = authz.load_org_member(ctx)
-    event = _load_event(ctx, org)
-    authz.require(role, "events.write")
+    org, access = visibility.load_access(ctx)
+    event = visibility.load_event(ctx, access)
+    access.require("events.write")
     event = service.publish_event(ctx.db, org["id"], event["id"])
     return ok({"event": serializers.event(event)})
 
@@ -82,9 +104,9 @@ def publish_event(ctx):
 # ---------------------------------------------------------------- ticket types
 
 def create_ticket_type(ctx):
-    org, role = authz.load_org_member(ctx)
-    event = _load_event(ctx, org)
-    authz.require(role, "events.write")
+    org, access = visibility.load_access(ctx)
+    event = visibility.load_event(ctx, access)
+    access.require("events.write")
     body = ctx.json(TicketTypeCreateBody)
     window = service.parse_window(_sent(body))
     service.check_window(window.get("sales_start"), window.get("sales_end"))
@@ -94,12 +116,12 @@ def create_ticket_type(ctx):
 
 
 def patch_ticket_type(ctx):
-    org, role = authz.load_org_member(ctx)
-    event = _load_event(ctx, org)
+    org, access = visibility.load_access(ctx)
+    event = visibility.load_event(ctx, access)
     tt = service.load_ticket_type(ctx.db, event["id"], ctx.path_id("tt_id"))
     if tt is None:
         raise not_found()
-    authz.require(role, "events.write")
+    access.require("events.write")
     fields = _sent(ctx.json(TicketTypePatchBody))
     window = service.parse_window(fields)
     service.check_window(window.get("sales_start", tt["sales_start"]),
@@ -120,7 +142,7 @@ def public_list_events(ctx):
     if slug is None:
         rows = all_rows(
             ctx.db,
-            "SELECT e.id, e.seq, e.org_id, e.title, e.description, e.timezone,"
+            "SELECT e.id, e.seq, e.org_id, e.team_id, e.title, e.description, e.timezone,"
             " e.starts_at_local, e.ends_at_local, e.starts_at, e.ends_at, e.status, e.created_at,"
             " EXISTS (SELECT 1 FROM event_covers c WHERE c.event_id = e.id) AS has_cover"
             " FROM events e WHERE e.status = 'published' AND e.seq > :after"
@@ -132,7 +154,7 @@ def public_list_events(ctx):
     else:
         rows = all_rows(
             ctx.db,
-            "SELECT e.id, e.seq, e.org_id, e.title, e.description, e.timezone,"
+            "SELECT e.id, e.seq, e.org_id, e.team_id, e.title, e.description, e.timezone,"
             " e.starts_at_local, e.ends_at_local, e.starts_at, e.ends_at, e.status, e.created_at,"
             " EXISTS (SELECT 1 FROM event_covers c WHERE c.event_id = e.id) AS has_cover"
             " FROM events e JOIN organizations o ON o.id = e.org_id"

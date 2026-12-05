@@ -1,6 +1,7 @@
 """Events and ticket types.
 
-Lock order (CLAUDE.md rule 5): event, then ticket types. Event PATCH and publish
+Lock order (CLAUDE.md rule 5): org (FOR SHARE, only when setting team_id), event,
+then ticket types. Event PATCH and publish
 take the event exclusively (FOR NO KEY UPDATE); ticket type writes take it
 FOR SHARE so they serialize against cancel and publish but not each other.
 """
@@ -9,9 +10,10 @@ from datetime import datetime
 from sqlalchemy.engine import Connection
 
 from app.core.db import all_rows, execute, one, scalar
-from app.core.errors import conflict, not_found, validation
+from app.core.errors import conflict, forbidden, not_found, validation
 from app.core.timeutil import local_to_utc, parse_local, parse_utc, zone
 from app.inventory import service as inventory
+from app.teams import service as teams
 
 EVENT_FIELDS = ("title", "description", "timezone", "starts_at_local", "ends_at_local")
 _TIME_FIELDS = frozenset({"timezone", "starts_at_local", "ends_at_local"})
@@ -19,11 +21,12 @@ _TIME_FIELDS = frozenset({"timezone", "starts_at_local", "ends_at_local"})
 
 # ---------------------------------------------------------------- loads
 
-def load_event(db: Connection, org_id, event_id) -> dict | None:
-    """An event scoped by its org (never by id alone)."""
+def reload_event(db: Connection, org_id, event_id) -> dict | None:
+    """An event scoped by its org, with NO visibility check. Only for re-reading an
+    event after visibility.load_event has authorized the caller (CLAUDE.md rule 13)."""
     return one(
         db,
-        "SELECT e.id, e.seq, e.org_id, e.title, e.description, e.timezone,"
+        "SELECT e.id, e.seq, e.org_id, e.team_id, e.title, e.description, e.timezone,"
         " e.starts_at_local, e.ends_at_local, e.starts_at, e.ends_at, e.status, e.created_at,"
         " EXISTS (SELECT 1 FROM event_covers c WHERE c.event_id = e.id) AS has_cover"
         " FROM events e WHERE e.id = :id AND e.org_id = :org",
@@ -34,7 +37,7 @@ def load_event(db: Connection, org_id, event_id) -> dict | None:
 def load_public_event(db: Connection, event_id) -> dict | None:
     return one(
         db,
-        "SELECT e.id, e.seq, e.org_id, e.title, e.description, e.timezone,"
+        "SELECT e.id, e.seq, e.org_id, e.team_id, e.title, e.description, e.timezone,"
         " e.starts_at_local, e.ends_at_local, e.starts_at, e.ends_at, e.status, e.created_at,"
         " EXISTS (SELECT 1 FROM event_covers c WHERE c.event_id = e.id) AS has_cover"
         " FROM events e WHERE e.id = :id AND e.status = 'published'",
@@ -115,25 +118,56 @@ def check_window(sales_start, sales_end) -> None:
 
 # ---------------------------------------------------------------- events
 
-def create_event(db: Connection, org_id, title: str, description: str, tz_name: str,
-                 start_local: str, end_local: str) -> dict:
+def create_event(db: Connection, org_id, actor_id, title: str, description: str, tz_name: str,
+                 start_local: str, end_local: str, team_id=None) -> dict:
+    """team_id was already checked by the route (404, 403); re-checked here under the org lock."""
     starts_at, ends_at = resolve_times(tz_name, start_local, end_local)
+    if team_id is not None:
+        access = teams.lock_team_ref(db, org_id, actor_id, team_id)
+        if not access.covers_team(team_id):
+            raise forbidden()
     row = one(
         db,
-        "INSERT INTO events (org_id, title, description, timezone, starts_at_local,"
+        "INSERT INTO events (org_id, team_id, title, description, timezone, starts_at_local,"
         " ends_at_local, starts_at, ends_at)"
-        " VALUES (:org, :t, :d, :tz, :sl, :el, :sa, :ea)"
+        " VALUES (:org, :team, :t, :d, :tz, :sl, :el, :sa, :ea)"
         " RETURNING id",
-        org=org_id, t=title, d=description, tz=tz_name, sl=start_local, el=end_local,
-        sa=starts_at, ea=ends_at,
+        org=org_id, team=team_id, t=title, d=description, tz=tz_name, sl=start_local,
+        el=end_local, sa=starts_at, ea=ends_at,
     )
-    return load_event(db, org_id, row["id"])
+    return reload_event(db, org_id, row["id"])
 
 
-def update_event(db: Connection, org_id, event_id, fields: dict) -> dict:
+def _id_str(value) -> str | None:
+    return str(value) if value is not None else None
+
+
+def can_move_team(access, current_team_id, new_team_id) -> bool:
+    """Addendum A: the org owner, or a lead of both the current and the new team.
+    Nobody leads a no-team event, and leads can't move an event to no team."""
+    if access.is_owner:
+        return True
+    return new_team_id is not None and access.leads_team(current_team_id) \
+        and access.leads_team(new_team_id)
+
+
+def update_event(db: Connection, org_id, actor_id, event_id, fields: dict) -> dict:
+    """fields may hold `team_id` (a uuid or None) that differs from the current value;
+    the route already checked it (404, 403). Lock order: org (FOR SHARE), then event."""
+    fields = dict(fields)
+    access = None
+    if "team_id" in fields:
+        access = teams.lock_team_ref(db, org_id, actor_id, fields["team_id"])
     _lock_event(db, event_id, exclusive=True)
+    if "team_id" in fields:
+        new_team = fields.pop("team_id")
+        current_team = scalar(db, "SELECT team_id FROM events WHERE id = :id", id=event_id)
+        if _id_str(new_team) != _id_str(current_team):
+            if not can_move_team(access, current_team, new_team):
+                raise forbidden()
+            execute(db, "UPDATE events SET team_id = :t WHERE id = :id", t=new_team, id=event_id)
     if fields:
-        current = load_event(db, org_id, event_id)
+        current = reload_event(db, org_id, event_id)
         merged = merge_event(current, fields)  # recomputed under the lock
         execute(
             db,
@@ -144,7 +178,7 @@ def update_event(db: Connection, org_id, event_id, fields: dict) -> dict:
             sl=merged["starts_at_local"], el=merged["ends_at_local"],
             sa=merged["starts_at"], ea=merged["ends_at"], id=event_id,
         )
-    return load_event(db, org_id, event_id)
+    return reload_event(db, org_id, event_id)
 
 
 def publish_event(db: Connection, org_id, event_id) -> dict:
@@ -155,7 +189,7 @@ def publish_event(db: Connection, org_id, event_id) -> dict:
         if not has_types:
             raise conflict("no_ticket_types")
         execute(db, "UPDATE events SET status = 'published' WHERE id = :id", id=event_id)
-    return load_event(db, org_id, event_id)
+    return reload_event(db, org_id, event_id)
 
 
 # ---------------------------------------------------------------- ticket types

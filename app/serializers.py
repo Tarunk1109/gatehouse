@@ -50,6 +50,7 @@ def event(row: dict) -> dict:
         "starts_at": fmt(row["starts_at"]),
         "ends_at": fmt(row["ends_at"]),
         "status": row["status"],
+        "team_id": str(row["team_id"]) if row["team_id"] is not None else None,
         "cover_url": cover_url(row["id"], bool(row.get("has_cover"))),
         "created_at": fmt(row["created_at"]),
     }
@@ -117,3 +118,23 @@ def ticket(row: dict) -> dict:
 
 def order_detail(order_row: dict, items: list[dict], ticket_rows: list[dict]) -> dict:
     return {"order": order(order_row, items), "tickets": [ticket(t) for t in ticket_rows]}
+
+
+def team(row: dict) -> dict:
+    return {
+        "id": str(row["id"]),
+        "org_id": str(row["org_id"]),
+        "name": row["name"],
+        "parent_team_id": str(row["parent_team_id"]) if row["parent_team_id"] is not None else None,
+        "created_at": fmt(row["created_at"]),
+    }
+
+
+def team_member(row: dict) -> dict:
+    """row: user columns (id, email, name, created_at) plus the team role."""
+    return {"user": user(row), "role": row["role"]}
+
+
+def team_membership(team_id, row: dict) -> dict:
+    """Response to adding a team member."""
+    return {"team_id": str(team_id), "user": user(row), "role": row["role"]}

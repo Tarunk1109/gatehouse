@@ -1,5 +1,8 @@
 """Event and ticket type bodies.
 
+`team_id` (Addendum A) is a plain string or null: a malformed or unknown id is
+looked up and becomes 404; null means no team.
+
 PATCH models default every field to None without validating the default, so an
 omitted field stays None while an explicit `null` fails strict validation (400).
 `model_fields_set` tells which fields were sent. Ticket type sales bounds are the
@@ -16,6 +19,7 @@ Description = text(0, 10_000)
 TimeZone = text(1, 64)
 LocalTime = text(1, 32)
 UtcTime = text(1, 64)
+TeamRef = text(0, 200)
 Price = Annotated[int, Field(ge=0, le=100_000_000)]
 Quantity = Annotated[int, Field(ge=1, le=1_000_000)]
 MaxPerOrder = Annotated[int, Field(ge=1, le=1_000)]
@@ -27,6 +31,7 @@ class EventCreateBody(StrictModel):
     timezone: TimeZone
     starts_at_local: LocalTime
     ends_at_local: LocalTime
+    team_id: TeamRef | None = None
 
 
 class EventPatchBody(StrictModel):
@@ -35,6 +40,7 @@ class EventPatchBody(StrictModel):
     timezone: TimeZone = None
     starts_at_local: LocalTime = None
     ends_at_local: LocalTime = None
+    team_id: TeamRef | None = None
 
 
 class TicketTypeCreateBody(StrictModel):

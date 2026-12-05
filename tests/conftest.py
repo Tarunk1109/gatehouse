@@ -229,6 +229,7 @@ MEMBER_KEYS = {"user", "role"}
 EVENT_KEYS = {
     "id", "org_id", "title", "description", "timezone", "starts_at_local",
     "ends_at_local", "starts_at", "ends_at", "status", "cover_url", "created_at",
+    "team_id",  # Addendum A: on every event object, null for no team (DECISIONS 51)
 }
 TICKET_TYPE_KEYS = {
     "id", "event_id", "name", "price_cents", "quantity", "max_per_order",
@@ -307,6 +308,7 @@ def assert_event_shape(event, org_id: str | None = None, status: str | None = No
     assert ends > starts, f"ends_at must be after starts_at: {event!r}"
     assert_ts(event["created_at"])
     assert event["cover_url"] is None or isinstance(event["cover_url"], str), event
+    assert event["team_id"] is None or (isinstance(event["team_id"], str) and event["team_id"]), event
     if org_id is not None:
         assert event["org_id"] == org_id, event
     if status is not None:
@@ -652,3 +654,225 @@ def reconcile_rows() -> list[str]:
     )
     assert r.returncode == 0, f"reconcile.sql failed ({r.returncode}): {r.stderr.strip()[:1000]}"
     return [line for line in r.stdout.splitlines() if line.strip()]
+
+
+# --------------------------------------------------------------------------
+# Addendum A (teams) helpers
+# --------------------------------------------------------------------------
+
+TEAM_KEYS = {"id", "org_id", "name", "parent_team_id", "created_at"}
+TEAM_MEMBER_KEYS = {"user", "role"}
+TEAM_ADD_KEYS = {"team_id", "user", "role"}
+MAX_TEAM_DEPTH = 5
+
+
+def assert_team_shape(team, org_id: str | None = None, name: str | None = None,
+                      parent: str | None | type(...) = ...) -> None:
+    """Assert a team object {id, org_id, name, parent_team_id, created_at} (DECISIONS 51)."""
+    assert isinstance(team, dict) and set(team.keys()) == TEAM_KEYS, (
+        f"team keys must be {TEAM_KEYS}: {team!r}"
+    )
+    assert isinstance(team["id"], str) and UUID4_RE.match(team["id"]), team
+    assert isinstance(team["name"], str) and team["name"], team
+    assert team["parent_team_id"] is None or isinstance(team["parent_team_id"], str), team
+    assert_ts(team["created_at"])
+    if org_id is not None:
+        assert team["org_id"] == org_id, team
+    if name is not None:
+        assert team["name"] == name, team
+    if parent is not ...:
+        assert team["parent_team_id"] == parent, team
+
+
+def assert_team_member_shape(item, user_id: str | None = None, role: str | None = None) -> None:
+    """A team member list item {user, role} with role lead or member."""
+    assert isinstance(item, dict) and set(item.keys()) == TEAM_MEMBER_KEYS, (
+        f"team member keys must be {TEAM_MEMBER_KEYS}: {item!r}"
+    )
+    assert_user_shape(item["user"])
+    assert item["role"] in ("lead", "member"), item
+    if user_id is not None:
+        assert item["user"]["id"] == user_id, item
+    if role is not None:
+        assert item["role"] == role, item
+
+
+def team_url(org_id: str, team_id: str | None = None, suffix: str = "") -> str:
+    base = f"/api/orgs/{org_id}/teams"
+    return base + (f"/{team_id}" if team_id else "") + suffix
+
+
+def post_team(client: httpx.Client, token: str | None, org_id: str, name: str = "Team",
+              parent: str | None | type(...) = ..., body=None) -> httpx.Response:
+    """POST /api/orgs/{o}/teams. parent=... omits parent_team_id; None sends null."""
+    if body is None:
+        body = {"name": name}
+        if parent is not ...:
+            body["parent_team_id"] = parent
+    headers = auth(token) if token else {}
+    return client.post(team_url(org_id), json=body, headers=headers)
+
+
+def create_team(client: httpx.Client, token: str, org_id: str, name: str | None = None,
+                parent: str | None = None) -> dict:
+    """Create a team (root unless parent is given) and return the team object. Asserts 201."""
+    r = post_team(client, token, org_id, name or f"Team {unique_suffix(6)}",
+                  parent if parent is not None else ...)
+    assert r.status_code == 201, f"create team failed: {r.status_code} {r.text}"
+    team = r.json()["team"]
+    assert_team_shape(team, org_id=org_id, parent=parent)
+    return team
+
+
+def patch_team(client: httpx.Client, token: str | None, org_id: str, team_id: str,
+               body) -> httpx.Response:
+    headers = auth(token) if token else {}
+    return client.patch(team_url(org_id, team_id), json=body, headers=headers)
+
+
+def delete_team(client: httpx.Client, token: str | None, org_id: str, team_id: str) -> httpx.Response:
+    headers = auth(token) if token else {}
+    return client.delete(team_url(org_id, team_id), headers=headers)
+
+
+def post_team_member(client: httpx.Client, token: str | None, org_id: str, team_id: str,
+                     user_id: str, role: str = "member") -> httpx.Response:
+    headers = auth(token) if token else {}
+    return client.post(team_url(org_id, team_id, "/members"),
+                       json={"user_id": user_id, "role": role}, headers=headers)
+
+
+def add_team_member(client: httpx.Client, token: str, org_id: str, team_id: str,
+                    user_id: str, role: str = "member") -> dict:
+    """Add a user to a team; return the 201 body {team_id, user, role}."""
+    r = post_team_member(client, token, org_id, team_id, user_id, role)
+    assert r.status_code == 201, f"add team member failed: {r.status_code} {r.text}"
+    return r.json()
+
+
+def remove_team_member(client: httpx.Client, token: str | None, org_id: str, team_id: str,
+                       user_id: str) -> httpx.Response:
+    headers = auth(token) if token else {}
+    return client.delete(team_url(org_id, team_id, f"/members/{user_id}"), headers=headers)
+
+
+def list_teams(client: httpx.Client, token: str, org_id: str) -> list[dict]:
+    """Every team of the org (all pages), in list order."""
+    pages = walk_pages(client, team_url(org_id), headers=auth(token), limit=100)
+    return [t for p in pages for t in p["items"]]
+
+
+def list_team_members(client: httpx.Client, token: str, org_id: str, team_id: str) -> list[dict]:
+    """Every {user, role} of a team (all pages), in list order."""
+    pages = walk_pages(client, team_url(org_id, team_id, "/members"), headers=auth(token), limit=100)
+    return [m for p in pages for m in p["items"]]
+
+
+def team_member_roles(client: httpx.Client, token: str, org_id: str, team_id: str) -> dict:
+    """{user_id: role} for a team."""
+    return {m["user"]["id"]: m["role"] for m in list_team_members(client, token, org_id, team_id)}
+
+
+def team_depths(teams: list[dict]) -> dict:
+    """{team_id: level} (root = 1). Asserts every parent exists in the list and there is no cycle."""
+    by_id = {t["id"]: t for t in teams}
+    assert len(by_id) == len(teams), "duplicate team ids in list"
+    depths: dict = {}
+    for t in teams:
+        seen = []
+        cur = t
+        while cur is not None:
+            assert cur["id"] not in seen, f"cycle in team tree through {cur['id']}: {seen}"
+            seen.append(cur["id"])
+            p = cur["parent_team_id"]
+            if p is None:
+                cur = None
+            else:
+                assert p in by_id, f"team {cur['id']} has unknown parent {p}"
+                cur = by_id[p]
+        depths[t["id"]] = len(seen)
+    return depths
+
+
+def assert_tree_valid(teams: list[dict]) -> dict:
+    """Acyclic, parents known, and nothing deeper than level 5. Returns {team_id: level}."""
+    depths = team_depths(teams)
+    too_deep = {k: v for k, v in depths.items() if v > MAX_TEAM_DEPTH}
+    assert not too_deep, f"teams deeper than {MAX_TEAM_DEPTH}: {too_deep}"
+    return depths
+
+
+def org_event_ids(client: httpx.Client, token: str, org_id: str) -> list[str]:
+    """Ids from GET /api/orgs/{o}/events (all pages), in list order."""
+    pages = walk_pages(client, f"/api/orgs/{org_id}/events", headers=auth(token), limit=100)
+    return [e["id"] for p in pages for e in p["items"]]
+
+
+def org_order_ids(client: httpx.Client, token: str, org_id: str) -> list[str]:
+    """Ids from GET /api/orgs/{o}/orders (all pages), in list order."""
+    pages = walk_pages(client, f"/api/orgs/{org_id}/orders", headers=auth(token), limit=100)
+    return [o["id"] for p in pages for o in p["items"]]
+
+
+def staff_in_teams(client: httpx.Client, owner_token: str, org_id: str, *memberships,
+                   user: tuple[dict, str] | None = None) -> tuple[dict, str]:
+    """Add a (fresh or given) user to the org as staff, then to each (team, role) as the owner."""
+    if user is None:
+        user = register_user(client)
+    add_member(client, owner_token, org_id, user[0]["email"], "staff")
+    for team, role in memberships:
+        add_team_member(client, owner_token, org_id, team["id"], user[0]["id"], role)
+    return user
+
+
+class TeamOrg:
+    """An org with the tree
+
+        Toronto > Music > Jazz
+        Toronto > Sports
+        Ottawa
+
+    and staff users (all added by the owner):
+        free        no team
+        lead_tor    lead of Toronto
+        lead_music  lead of Music
+        mem_music   member of Music
+        mem_jazz    member of Jazz
+        mem_tor     member of Toronto
+        lead_sports lead of Sports
+        multi       member of Jazz and of Sports
+    plus an outsider who owns org B (with its own team `b_team`).
+    Each user attribute is a (user, token) pair.
+    """
+
+    STAFF = {
+        "free": [],
+        "lead_tor": [("tor", "lead")],
+        "lead_music": [("music", "lead")],
+        "mem_music": [("music", "member")],
+        "mem_jazz": [("jazz", "member")],
+        "mem_tor": [("tor", "member")],
+        "lead_sports": [("sports", "lead")],
+        "multi": [("jazz", "member"), ("sports", "member")],
+    }
+
+    def __init__(self, client: httpx.Client):
+        self.owner, self.o_tok, self.org = owner_with_org(client)
+        self.oid = self.org["id"]
+        self.tor = create_team(client, self.o_tok, self.oid, "Toronto")
+        self.music = create_team(client, self.o_tok, self.oid, "Music", self.tor["id"])
+        self.jazz = create_team(client, self.o_tok, self.oid, "Jazz", self.music["id"])
+        self.sports = create_team(client, self.o_tok, self.oid, "Sports", self.tor["id"])
+        self.ottawa = create_team(client, self.o_tok, self.oid, "Ottawa")
+        fresh = register_many(len(self.STAFF))
+        for (name, memberships), user in zip(self.STAFF.items(), fresh):
+            teams = [(getattr(self, t), role) for t, role in memberships]
+            setattr(self, name, staff_in_teams(client, self.o_tok, self.oid, *teams, user=user))
+        self.outsider, self.x_tok, self.org_b = owner_with_org(client)
+        self.b_team = create_team(client, self.x_tok, self.org_b["id"], "B team")
+
+    def tok(self, name: str) -> str:
+        return getattr(self, name)[1]
+
+    def uid(self, name: str) -> str:
+        return getattr(self, name)[0]["id"]

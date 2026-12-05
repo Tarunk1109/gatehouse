@@ -23,9 +23,11 @@ PERMISSIONS: dict[str, frozenset[str]] = {
     "checkin": _BOTH,
     "attendees": _BOTH,             # view, import, export
     "covers.upload": _BOTH,
-    "refunds.issue": _OWNER_ONLY,
-    "ledger.view": _OWNER_ONLY,
-    "webhooks.manage": _OWNER_ONLY,
+    "refunds.issue": _OWNER_ONLY,   # plus leads of the event: Access.require_leads
+    "ledger.view": _OWNER_ONLY,     # plus leads, scoped: Access.require_lead_scope
+    "webhooks.manage": _OWNER_ONLY,  # plus leads, scoped: visibility.Access.require_lead_scope
+    "teams.view": _BOTH,
+    "teams.admin": _OWNER_ONLY,     # root teams, team PATCH/DELETE, any membership change
 }
 
 _MAX_TOKEN_LENGTH = 256

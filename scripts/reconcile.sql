@@ -1,4 +1,4 @@
--- Ledger and inventory invariants (PLAN §4.7). Zero rows means healthy.
+-- Ledger, inventory and team tree invariants (PLAN §4.7, Addendum A). Zero rows means healthy.
 -- Run: docker compose exec -T db psql -U gatehouse -d gatehouse < scripts/reconcile.sql
 -- Each row names the violated check and the offending resource.
 
@@ -72,4 +72,12 @@ SELECT 'ticket count <> item quantity on a paid order', oi.order_id::text,
 UNION ALL
 SELECT 'tickets on an order that was never paid', o.id::text, o.status
   FROM orders o
- WHERE o.paid_at IS NULL AND EXISTS (SELECT 1 FROM tickets t WHERE t.order_id = o.id);
+ WHERE o.paid_at IS NULL AND EXISTS (SELECT 1 FROM tickets t WHERE t.order_id = o.id)
+UNION ALL
+SELECT 'team depth <> parent depth + 1', c.id::text,
+       format('depth=%s parent_depth=%s', c.depth, p.depth)
+  FROM teams c JOIN teams p ON p.id = c.parent_team_id
+ WHERE c.depth <> p.depth + 1
+UNION ALL
+SELECT 'team deeper than 5', t.id::text, format('depth=%s', t.depth)
+  FROM teams t WHERE t.depth > 5;

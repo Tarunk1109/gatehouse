@@ -88,4 +88,5 @@ def remove_member(db: Connection, org_id, actor_id, target_id) -> None:
     if target["role"] == OWNER and owners <= 1:
         raise conflict("last_owner")
     _require_still_owner(db, org_id, actor_id)
+    # Team memberships go with it (FK ON DELETE CASCADE, Addendum A). Lead webhooks stay.
     execute(db, "DELETE FROM memberships WHERE org_id = :o AND user_id = :u", o=org_id, u=target_id)

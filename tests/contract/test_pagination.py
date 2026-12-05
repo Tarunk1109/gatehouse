@@ -376,3 +376,94 @@ def test_pagination_small_lists_orders(client):
             _check_formats(body, path)
         assert_error(client.get(path, params={"limit": 0}, headers=headers), 400, "validation_error")
         assert_error(client.get(path, params={"cursor": "bogus"}, headers=headers), 400, "validation_error")
+
+
+# --------------------------------------------------------------------------
+# R9 for the Addendum A lists: /orgs/{id}/teams, /orgs/{id}/teams/{teamId}/members
+# --------------------------------------------------------------------------
+
+from conftest import (  # noqa: E402
+    add_member,
+    add_team_member,
+    create_team,
+    staff_in_teams,
+)
+
+
+def _build_teams(client):
+    """101 teams, roots and children interleaved, names in *descending* order so a
+    list sorted by name or by tree position instead of creation would fail."""
+    _, tok, org = owner_with_org(client)
+    oid = org["id"]
+    ids, parents = [], []
+    for i in range(N_ITEMS):
+        parent = None
+        if i % 3 == 1:
+            parent = ids[i - 1]                    # child of the previous team
+        elif i % 3 == 2 and parents[i - 1] is not None:
+            parent = parents[i - 1]                # sibling of the previous team
+        t = create_team(client, tok, oid, f"Team {N_ITEMS - i:03d}", parent)
+        ids.append(t["id"])
+        parents.append(parent)
+        if i == 40:
+            _, tok2, org2 = owner_with_org(client)
+            create_team(client, tok2, org2["id"], "Other org")  # never listed
+    _, s_tok = staff_in_teams(client, tok, oid)  # any member may list teams
+    return f"/api/orgs/{oid}/teams", auth(s_tok), {}, ids, lambda item: item["id"]
+
+
+def _build_team_members(client):
+    """101 members of one team (the owner first), added one by one with mixed roles."""
+    owner, tok, org = owner_with_org(client)
+    oid = org["id"]
+    team = create_team(client, tok, oid, "Big team")
+    other = create_team(client, tok, oid, "Other team")
+    add_team_member(client, tok, oid, team["id"], owner["id"], "lead")
+    ids = [owner["id"]]
+    for i, (u, _) in enumerate(register_many(N_ITEMS - 1)):
+        add_member(client, tok, oid, u["email"], "staff")
+        add_team_member(client, tok, oid, team["id"], u["id"], "lead" if i % 4 == 0 else "member")
+        ids.append(u["id"])
+        if i % 10 == 0:
+            add_team_member(client, tok, oid, other["id"], u["id"], "member")  # other team: never listed here
+    _, s_tok = staff_in_teams(client, tok, oid, (other, "member"))  # any member may list any team
+    return (f"/api/orgs/{oid}/teams/{team['id']}/members", auth(s_tok), {}, ids,
+            lambda item: item["user"]["id"])
+
+
+TEAM_BUILDERS = {
+    "teams": _build_teams,
+    "team_members": _build_team_members,
+}
+
+
+@pytest.mark.parametrize("which", list(TEAM_BUILDERS))
+def test_pagination_contract_teams(client, which):
+    path, headers, base_params, expected, key = TEAM_BUILDERS[which](client)
+    _assert_pagination_contract(client, which, path, headers, base_params, expected, key)
+
+
+def test_pagination_small_lists_teams(client):
+    owner, tok, org = owner_with_org(client)
+    oid = org["id"]
+    team = create_team(client, tok, oid, "Solo")
+    empty = create_team(client, tok, oid, "Empty", team["id"])
+    add_team_member(client, tok, oid, team["id"], owner["id"], "member")
+    cases = [
+        (f"/api/orgs/{oid}/teams", [team["id"], empty["id"]], lambda i: i["id"]),
+        (f"/api/orgs/{oid}/teams/{team['id']}/members", [owner["id"]], lambda i: i["user"]["id"]),
+        (f"/api/orgs/{oid}/teams/{empty['id']}/members", [], lambda i: i["user"]["id"]),
+    ]
+    for path, expected, key in cases:
+        for limit in (None, 2, 100, 1000):
+            q = {} if limit is None else {"limit": limit}
+            body = assert_page(client.get(path, params=q, headers=auth(tok)))
+            assert [key(i) for i in body["items"]] == expected, (path, body)
+            assert body["next_cursor"] is None, (path, limit, body)
+            _check_formats(body, path)
+        assert_error(client.get(path, params={"limit": 0}, headers=auth(tok)), 400, "validation_error")
+        assert_error(client.get(path, params={"cursor": "bogus"}, headers=auth(tok)), 400, "validation_error")
+    # A fresh org has no teams.
+    _, ftok, forg = owner_with_org(client)
+    assert assert_page(client.get(f"/api/orgs/{forg['id']}/teams", headers=auth(ftok))) == \
+        {"items": [], "next_cursor": None}

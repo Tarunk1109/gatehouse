@@ -239,7 +239,8 @@ def create_order(db: Connection, user: dict, event_id: str, key: str,
     items = load_items(db, [order["id"]])[str(order["id"])]
     if free:
         issue_tickets(db, order, items, user["email"], user["name"])
-        emit(db, order["org_id"], "order.paid", {"order": serializers.order(order, items)})
+        emit(db, order["org_id"], "order.paid", {"order": serializers.order(order, items)},
+             event_id=order["event_id"])
     body = serializers.order_detail(order, items, load_tickets(db, order["id"]))
 
     # 12. Snapshot for replays; it commits with the order or not at all.
@@ -278,7 +279,8 @@ def pay(db: Connection, user: dict, order_id, card_number: str) -> dict | ApiErr
     issue_tickets(db, order, items, user["email"], user["name"])
     if order["total_cents"] > 0:
         ledger.append(db, order["org_id"], order["id"], "payment", order["total_cents"])
-    emit(db, order["org_id"], "order.paid", {"order": serializers.order(order, items)})
+    emit(db, order["org_id"], "order.paid", {"order": serializers.order(order, items)},
+             event_id=order["event_id"])
     return serializers.order_detail(order, items, load_tickets(db, order["id"]))
 
 
