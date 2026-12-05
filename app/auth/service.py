@@ -7,8 +7,9 @@ from app.core.security import new_token, token_hash, verify_password
 
 SESSION_TTL = "24 hours"
 LOGIN_WINDOW_SECONDS = 60
-# Block when this many failures are already recorded in the window: the 11th
-# attempt is refused, even with the right password (CLAUDE.md amendment).
+# Block only when MORE than this many failures are already recorded in the window
+# (SPEC "more than 10"): after exactly 10, the right password still logs in and an
+# 11th wrong one is 401; the 12th attempt is 429 (CLAUDE.md amendment, DECISIONS P-2).
 LOGIN_MAX_FAILURES = 10
 
 
@@ -43,7 +44,7 @@ def is_rate_limited(db: Connection, email: str) -> bool:
         " WHERE email = :e AND created_at > now() - make_interval(secs => :w)",
         e=email, w=LOGIN_WINDOW_SECONDS,
     )
-    return failures >= LOGIN_MAX_FAILURES
+    return failures > LOGIN_MAX_FAILURES
 
 
 def login(db: Connection, email: str, password: str) -> tuple[dict, str] | ApiError:
@@ -52,7 +53,7 @@ def login(db: Connection, email: str, password: str) -> tuple[dict, str] | ApiEr
     Attempts for one normalized email (known or not) are serialized by a
     transaction-scoped advisory lock held through the count, the password check
     and the failure/session write, so concurrent guesses cannot all see fewer
-    than LOGIN_MAX_FAILURES failures.
+    than LOGIN_MAX_FAILURES + 1 failures.
     """
     execute(db, "SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))", k="login:" + email)
     if is_rate_limited(db, email):

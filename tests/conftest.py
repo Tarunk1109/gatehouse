@@ -1403,19 +1403,30 @@ def post_transfer(client: httpx.Client, token: str | None, ticket_id: str, to_em
     return client.post(url, headers=headers)
 
 
-def assert_ticket_body(resp: httpx.Response, status: int = 200) -> dict:
-    """Assert a `{ticket}` body (exactly one key) with a code, and return the ticket."""
+def assert_ticket_body(resp: httpx.Response, status: int = 200, code_hidden: bool = False) -> dict:
+    """Assert a `{ticket}` body (exactly one key), with a code unless code_hidden, and
+    return the ticket."""
     assert resp.status_code == status, f"expected {status} {{ticket}}, got {resp.status_code}: {resp.text[:500]}"
     assert_json(resp)
     body = resp.json()
     assert isinstance(body, dict) and set(body.keys()) == {"ticket"}, f"bad ticket body: {resp.text[:500]}"
-    assert_ticket_shape(body["ticket"])
+    assert_ticket_shape(body["ticket"], code_hidden=code_hidden)
     return body["ticket"]
 
 
+def db_ticket_code(ticket_id: str) -> str:
+    return psql(f"SELECT code FROM tickets WHERE id = {_uuid_lit(ticket_id)}").strip()
+
+
 def transfer_ticket(client: httpx.Client, token: str, ticket_id: str, to_email: str) -> dict:
-    """Transfer a ticket (asserts 200 {ticket}) and return the ticket after the transfer."""
-    return assert_ticket_body(post_transfer(client, token, ticket_id, to_email))
+    """Transfer a ticket and return it as its new holder sees it.
+
+    The response is 200 {ticket} WITHOUT `code`: the caller is now the previous holder
+    (Addendum B "Who sees the code", DECISIONS 108). The returned dict adds the new code,
+    read from the database, so callers can compare it with the new holder's views.
+    """
+    moved = assert_ticket_body(post_transfer(client, token, ticket_id, to_email), code_hidden=True)
+    return {**moved, "code": db_ticket_code(ticket_id)}
 
 
 def fetch_ticket(client: httpx.Client, token: str, ticket_id: str) -> dict:

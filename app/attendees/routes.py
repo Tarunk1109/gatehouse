@@ -91,7 +91,8 @@ def exporting(ctx):
     e = event(ctx)
     rows = all_rows(ctx.db, f"SELECT {orders.prefixed(orders.TICKET_COLUMNS, 't')},tt.name AS ticket_type_name FROM tickets t JOIN ticket_types tt ON tt.id=t.ticket_type_id WHERE t.event_id=:ev ORDER BY t.seq", ev=e['id'])
     out = io.StringIO(newline='')
-    w = csv.writer(out,quoting=csv.QUOTE_ALL)
+    # Minimal quoting: the header is plain; `safe` still neutralizes formula cells.
+    w = csv.writer(out,quoting=csv.QUOTE_MINIMAL)
     w.writerow(['ticket_id','email','name','ticket_type','seat','status','checked_in_at'])
     for row in rows:
         w.writerow([safe(c) for c in ser.attendee_csv(row)])

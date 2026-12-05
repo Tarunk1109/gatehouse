@@ -77,9 +77,9 @@ def _assert_rate_limit_split(results: list, label: str) -> None:
     summary: dict = {}
     for s, c, _ in results:
         summary[(s, c)] = summary.get((s, c), 0) + 1
-    assert n401 == 10 and n429 == 20 and n401 + n429 == len(results), (
-        f"[A6 / DECISIONS P-2] {label}: expected exactly 10x 401 unauthenticated and "
-        f"20x 429 rate_limited from {len(results)} concurrent wrong logins, got {summary}"
+    assert n401 == 11 and n429 == 19 and n401 + n429 == len(results), (
+        f"[A6 / DECISIONS P-2] {label}: expected exactly 11x 401 unauthenticated and "
+        f"19x 429 rate_limited from {len(results)} concurrent wrong logins, got {summary}"
     )
 
 

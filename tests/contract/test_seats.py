@@ -152,8 +152,10 @@ def test_ticket_seat_field(client):
     moved = post_transfer(client, buyer, t["id"], friend["email"])
     assert moved.status_code == 200, moved.text
     assert moved.json()["ticket"]["seat"] == t["seat"]
-    assert list_me_tickets(client, friend_token)[0]["seat"] == t["seat"]
-    checked = check_in(client, owner, oid, eid, moved.json()["ticket"]["code"])
+    assert "code" not in moved.json()["ticket"]  # the previous holder never sees the new code
+    held = list_me_tickets(client, friend_token)[0]
+    assert held["seat"] == t["seat"]
+    checked = check_in(client, owner, oid, eid, held["code"])
     assert checked.status_code == 200 and checked.json()["ticket"]["seat"] == t["seat"], checked.text
     assert {s["label"] for s in seat_map(client, eid, tt["id"]) if s["status"] == "sold"} == {"A1", "BAL-3"}
     assert reconcile_rows() == []

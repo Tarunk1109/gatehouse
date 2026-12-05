@@ -230,7 +230,7 @@ def test_error_priority_matrix_p3(client):
                          400, "validation_error")
 
     # 5. 409 last.
-    assert_error(post_refund(client, o_tok, oid, full_id, t.full["tickets"]), 409, "invalid_order_state")
+    assert_error(post_refund(client, o_tok, oid, full_id, t.full["tickets"]), 409, "already_refunded")
     assert_error(post_refund(client, o_tok, oid, part_id, t.part["tickets"][:1]), 409, "already_refunded")
     assert_error(post_refund(client, o_tok, oid, paid_id, [t.checked]), 409, "ticket_checked_in")
     assert_error(cancel_event(client, o_tok, oid, t.gone["id"]), 409, "event_cancelled")

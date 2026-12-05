@@ -26,7 +26,8 @@ def transfer_ticket(ctx):
     if to_email == ticket["holder_email"]:
         raise validation("to_email: must differ from the current holder's email")
     updated = service.transfer(ctx.db, ctx.user(), ticket, to_email)
-    return ok({"ticket": serializers.ticket(updated)})
+    # The caller is now the previous holder: no code (Addendum B "Who sees the code").
+    return ok({"ticket": serializers.ticket_for_viewer(updated, ctx.user()["email"])})
 
 
 ROUTES = [

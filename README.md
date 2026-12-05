@@ -124,11 +124,11 @@ authenticated run. Semgrep: **290 rules / 73 app files / 0 findings**.
 Gitleaks: **18 non-merge commits / 0 findings**. Commands, raw results and
 coverage limits: [`harness/measurements/`](harness/measurements/).
 
-Current test inventory: **263 functions in 43 files; 348 collected cases**.
+Current test inventory: **267 functions in 44 files; 352 collected cases**.
 Traceability: **174/176 rules map to tests (159 exact names, 15 aliases)**;
 the remaining **2/176** map to the measured load script and gitleaks.
-Final gate (after the Fable review fixes, 17:38 EST): clean `down -v` rebuild,
-**347 passed, 1 mode-specific skip in 392.28 s**, with all five Docker lifecycle
+Final gate (after the contract audit fixes, 18:16 EST): clean `down -v` rebuild,
+**351 passed, 1 mode-specific skip in 397.68 s**, with all five Docker lifecycle
 checks enabled (the skip is the docs-enabled-only check; the stack ran with
 docs off). `reconcile.sql` returned **zero rows**; app logs had **14 lines,
 0 errors, 0 matches** for the generated DB password, cursor secret, both mock

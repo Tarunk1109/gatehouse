@@ -31,6 +31,7 @@ from conftest import (
     assert_ticket_body,
     assert_ticket_shape,
     check_in,
+    db_ticket_code,
     fire_parallel,
     get_order,
     ledger_rows,
@@ -81,8 +82,10 @@ class Venue:
 
 
 def _moved(resp, original: dict, to: str) -> dict:
-    """A winning transfer: 200 {ticket} with the new holder, a new code, count 1."""
-    t = assert_ticket_body(resp)
+    """A winning transfer: 200 {ticket} with the new holder and count 1, and no code in the
+    response (DECISIONS 147). Returns it with the new code read from the database."""
+    t = assert_ticket_body(resp, code_hidden=True)
+    t = {**t, "code": db_ticket_code(t["id"])}
     assert t["id"] == original["id"] and t["order_id"] == original["order_id"], t
     assert t["holder_email"] == to, (t, to)
     assert t["code"] != original["code"] and t["transfer_count"] == 1, t

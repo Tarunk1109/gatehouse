@@ -168,7 +168,7 @@ def test_transfer_holder_name_null_for_account_and_non_account(client):
     m1, m2 = r1.json()['ticket'], r2.json()['ticket']
     assert m1['holder_name'] is None and m2['holder_name'] is None
     assert set(m1) == set(m2)
-    assert_ticket_shape(m1, holder={'email': recipient['email'], 'name': None})
+    assert_ticket_shape(m1, holder={'email': recipient['email'], 'name': None}, code_hidden=True)
     assert fetch_ticket(client, r_tok, t1['id'])['holder_name'] is None
 
 

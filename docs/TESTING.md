@@ -30,21 +30,22 @@ docker compose logs app                                       # scan for errors 
 
 ## What is in the suite
 
-Counted from the files (`def test_` functions) after the Fable review fixes:
+Counted from the files (`def test_` functions) after the contract audit fixes:
 
 | Folder | Files | Test functions | Content |
 |---|---|---|---|
 | `tests/contract/` | 21 | 191 | Spec rules by area: auth, orgs, events, orders, refunds, ledger, waitlist, check-in, teams, fees and tax, promo codes, transfers, seats, P4 webhooks, attendees and covers, pagination, runtime, opt-in OpenAPI |
-| `tests/security/` | 13 | 55 | Tenancy and priority matrices, team visibility, SSRF, log privacy, P0 review regressions, token handling, authenticated malformed input, PAN persistence and real-secret checks, Fable review regressions (webhook URL parsing, DNS deadline, unresolvable hosts, transfer privacy, order limits) |
+| `tests/security/` | 14 | 59 | Tenancy and priority matrices, team visibility, SSRF, log privacy, P0 review regressions, token handling, authenticated malformed input, PAN persistence and real-secret checks, Fable review regressions (webhook URL parsing, DNS deadline, unresolvable hosts, transfer privacy, order limits), contract audit regressions (transfer response without code, login limit after exactly 10 failures, refunds of refunded tickets, plain CSV header) |
 | `tests/concurrency/` | 9 | 17 | Races on orders, refunds, waitlist, teams, promo codes, transfers, seats, imports, locked checkout-limit regression, webhook delivery isolation |
-| **Total** | **43** | **263** | |
+| **Total** | **44** | **267** | |
 
-The collection contains **348 cases** (303 at P5), more than the function count because several tests are parametrized (pagination variants, release modes, seat price modes, URL lists). The two direct docs checks select enabled/disabled mode with `GATEHOUSE_DOCS_ENABLED=1/0`; the Docker lifecycle case verifies both modes.
+The collection contains **352 cases** (303 at P5), more than the function count because several tests are parametrized (pagination variants, release modes, seat price modes, URL lists). The two direct docs checks select enabled/disabled mode with `GATEHOUSE_DOCS_ENABLED=1/0`; the Docker lifecycle case verifies both modes.
 
 ### Last recorded gates
 
 | Gate | Result | Source |
 |---|---|---|
+| Contract audit fixes (18:10 to 18:16 EST) | Clean `down -v` rebuild; **351 passed, 1 docs-enabled-only skip, 397.68 s**, all 5 Docker lifecycle checks enabled; `reconcile.sql` **zero rows**; app logs **14 lines, no errors, 0 known-secret matches** | harness log, contract audit entry |
 | Fable review fixes (17:31 to 17:38 EST) | Clean `down -v` rebuild; **347 passed, 1 docs-enabled-only skip, 392.28 s**, all 5 Docker lifecycle checks enabled; `reconcile.sql` **zero rows**; app logs **14 lines, no errors, 0 known-secret matches** | harness log, Fable review entry |
 | P5 final measurements | **302 passed, 1 docs-mode-only skip, 366.81 s**, all 5 Docker lifecycle checks enabled; complementary disabled-docs check **1 passed in 0.07 s**; both DBs reconcile **zero rows**; gate logs **14 lines, no errors or known secrets** | `harness/measurements/suite-final.txt`, final P5 harness entry |
 | Merge of P4 and Addendum B (`ef79ba6`, 15:52) | **285 passed, 3 Docker-only skipped, 225.80 s**; `reconcile.sql` zero rows; app logs 25 lines, no errors, 500s or secrets | harness log, merge gate |

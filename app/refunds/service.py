@@ -21,6 +21,7 @@ from app.orders import service as orders
 from app.webhooks.outbox import emit
 
 REFUNDABLE = ("paid", "partially_refunded")
+NEVER_PAID = ("pending", "cancelled", "expired")
 
 
 def _fingerprint(order_id, ticket_ids: list[str]) -> str:
@@ -81,7 +82,9 @@ def refund(db: Connection, user: dict, order_id, key: str, ticket_ids: list[str]
                 o=order_id)
     if order is None:
         raise not_found()
-    if order["status"] not in REFUNDABLE:
+    # Never-paid orders are invalid_order_state; a (partially) refunded order reaches the
+    # ticket checks, so refunding a void ticket again is already_refunded (DECISIONS 73).
+    if order["status"] in NEVER_PAID:
         raise conflict("invalid_order_state")
     tickets = all_rows(
         db,
@@ -93,6 +96,8 @@ def refund(db: Connection, user: dict, order_id, key: str, ticket_ids: list[str]
         raise conflict("already_refunded")
     if any(t["status"] == "checked_in" for t in tickets):
         raise conflict("ticket_checked_in")
+    if order["status"] not in REFUNDABLE:
+        raise conflict("invalid_order_state")
     lines: dict[str, int] = {}
     for t in tickets:
         lines[str(t["ticket_type_id"])] = lines.get(str(t["ticket_type_id"]), 0) + 1

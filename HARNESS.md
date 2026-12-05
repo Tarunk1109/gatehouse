@@ -7,18 +7,22 @@ How Gatehouse was built with coding agents on Saturday, December 5, 2026: who di
 The build history below describes `master` through `e0409bf` (15:53 EST).
 The final review-fix gate is recorded at `8e146ae`; P5 was subsequently measured
 on `master` starting from `71cd8e1`. The Fable review fixes and their gate
-(17:38 EST) follow `17d61db`. P6 remains a separate ship gate.
+(17:38 EST) follow `17d61db`; the contract audit fixes and their gate (18:16 EST)
+follow `c8b46aa`. P6 remains a separate ship gate.
 
 ## Final numbers
 
-- **Tests:** 263 test functions in 43 files (contract 191 in 21, security 55 in
-  13, concurrency 17 in 9), **348 collected cases**.
-- **Final gate (17:31 to 17:38 EST):** clean `docker compose down -v` rebuild,
-  `GATEHOUSE_DOCKER_TESTS=1`, **347 passed, 1 skipped in 392.28 s** (the skip is
+- **Tests:** 267 test functions in 44 files (contract 191 in 21, security 59 in
+  14, concurrency 17 in 9), **352 collected cases**.
+- **Final gate (18:10 to 18:16 EST):** clean `docker compose down -v` rebuild,
+  `GATEHOUSE_DOCKER_TESTS=1`, **351 passed, 1 skipped in 397.68 s** (the skip is
   the docs-enabled-only check; the stack ran with docs off). `reconcile.sql`
   **zero rows**; app logs **14 lines, 0 errors, 0 known-secret matches**.
 - **Review rounds:** **11 findings from Astra** (6 medium, 5 low) and **6 from
-  Fable** (1 medium, 5 low), **all 17 fixed**, 0 critical or high.
+  Fable** (1 medium, 5 low), **all 17 fixed**, 0 critical or high. A final
+  contract audit (`harness/contract-audit.md`) led to 4 more fixes: no `code` in
+  the transfer response, the literal login limit, refund ticket checks on
+  refunded orders, and an unquoted CSV header.
 
 ## Final P5 measurements
 
@@ -249,6 +253,7 @@ Commits, in order:
 | P4 + Addendum B merge | 15:51 | **285 passed, 3 skipped, 225.80 s** | 0 rows | 9 new regressions; 25 log lines, no errors or secrets |
 | P5 Hardening | 17:06 | 302 passed, 1 mode-specific skip, 366.81 s; complementary disabled-docs case passed separately | 0 rows on both DBs | 6,956 fuzz cases / 0 server errors; 25,240 load requests / 0 errors; worst route p95 327.86 ms; both scans 0 findings |
 | Fable review fixes | 17:38 | 347 passed, 1 mode-specific skip, 392.28 s, Docker tests enabled | 0 rows | 6 findings fixed; 13 new test functions (45 cases); 14 log lines, no errors or secrets |
+| Contract audit fixes | 18:16 | 351 passed, 1 mode-specific skip, 397.68 s, Docker tests enabled | 0 rows | 4 audit fixes; 4 new regression tests; 10 existing test files and `conftest.py` updated to the new contract; 14 log lines, no errors or secrets |
 | P6 Ship | separate gate | Outside this measurement task | Outside this measurement task | P5 results do not assert a P6 ship gate |
 
 ## How each addendum was handled
@@ -348,6 +353,7 @@ From the log's override table, plus plan approvals:
 |---|---|---|---|
 | 11:41 | Paginate on `(created_at, id)` | Paginate on `seq bigserial` | Rows in one transaction share `now()`, so order inside a batch would be random (DECISIONS P-1) |
 | 11:41 | Rate limit at the 12th attempt | Block the 11th attempt | Closer to the literal spec wording (DECISIONS P-2) |
+| 17:45 | Keep the 11:41 rule (block once 10 failures are recorded) | Literal reading: block only when more than 10 are recorded; the 12th attempt is the first 429 | Final contract audit (`harness/contract-audit.md`); DECISIONS P-2, 148 |
 | 14:20 | PB plan: `GET /me/orders` returns orders without tickets | `/me/orders` items also carry tickets, with `code` omitted on tickets someone else holds (TR6) | Addendum B says `/me/orders` still shows the buyer every ticket of their order, without the code |
 | 14:20 | PB plan: security-reviewer subagent after PB4 | Skipped; Codex does the security review | Avoid a duplicate review |
 | 14:30 | Leave `app/webhooks` untouched; `emit("ticket.transferred")` would raise | Add one line to `outbox.EVENT_TYPES` | Transfers fire their webhook from PB3 on; trivial merge item |

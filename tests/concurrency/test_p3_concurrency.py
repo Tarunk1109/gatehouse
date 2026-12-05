@@ -11,8 +11,8 @@ paid), refunded is the sum of `price_cents` of every ticket that ends up void
 Requests that race the event cancellation may legitimately lose: order creation
 404 (event no longer published), pay/cancel/refund 409 invalid_order_state.
 Note (refund race): every competing refund contains one common ticket, so at most
-one can win; losers get already_refunded while the order stays partially refunded,
-and invalid_order_state once the winner refunded every ticket (DECISIONS 73).
+one can win; losers get already_refunded, both while the order stays partially refunded
+and once the winner refunded every ticket (DECISIONS 73, revised in the contract audit).
 Note (waitlist race): promotion runs in the releasing transaction (DECISIONS 81),
 so a promoted order is visible as soon as the release returns.
 """
@@ -200,7 +200,8 @@ def test_ledger_invariant_load(client):
                     cancelled.add(order_id)
             else:
                 assert in_gone, f"{kind} on a live event failed: {r.status_code} {r.text}"
-                assert_error(r, 409, "invalid_order_state")
+                # The cancellation voided the paid order's tickets: a refund finds them void.
+                assert_error(r, 409, "already_refunded" if kind == "refund" else "invalid_order_state")
 
     # Phase 4: second refunds on the live events' partially refunded orders, pays of what is
     # still pending there, and creates (at least 50 requests).
@@ -345,7 +346,7 @@ def test_refund_overlap_race(client):
     released = Counter(by_id[i]["ticket_type_id"] for i in won_ids)
     assert rem == {k: v + released.get(k, 0) for k, v in rem_before.items()}
 
-    # Full refunds racing: one wins, the rest find the order already refunded.
+    # Full refunds racing: one wins, the rest find the tickets already void.
     p2 = paid_order(client, b_tok, ev["id"], lines((tt, 2)))
     p2_id, all_ids = p2["order"]["id"], [x["id"] for x in p2["tickets"]]
     reqs = [all_ids if i % 2 == 0 else list(reversed(all_ids)) for i in range(50)]
@@ -355,7 +356,7 @@ def test_refund_overlap_race(client):
     assert len(ok) == 1, Counter(r.status_code for r in results)
     for r in results:
         if r.status_code != 201:
-            assert_error(r, 409, "invalid_order_state")
+            assert_error(r, 409, "already_refunded")
     assert ok[0].json()["order"]["status"] == "refunded"
     assert ok[0].json()["refund"]["amount_cents"] == 2200
     assert ledger_rows(p2_id) == [("payment", 2200), ("refund", 2200)]

@@ -97,7 +97,7 @@ def test_export_safe(client, edge):
     for row in rows[1:]:
         assert len(row) == 7
         assert all(not v.startswith(('=', '+', '-', '@', '\t', '\r')) for v in row)
-    assert r.text.startswith('"ticket_id","email","name","ticket_type","seat","status","checked_in_at"')
+    assert r.text.startswith('ticket_id,email,name,ticket_type,seat,status,checked_in_at\r\n')
     codes = [t['code'] for t in attendees(client, edge)['items']]
     assert all(code not in r.text for code in codes)
 

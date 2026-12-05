@@ -8,10 +8,10 @@ created_at}`, ledger page `{items, next_cursor, summary}`.
 Note (F2): a pending, cancelled or expired order has no tickets, so any ticket id
 sent for it is "a ticket from another order" (400), which comes before
 invalid_order_state (409) by the spec's 400-before-409 rule (DECISIONS 73). The
-409 invalid_order_state is therefore observed on `refunded` orders.
-Note (F2/F5): on a refunded order whose tickets are void, invalid_order_state wins
-over already_refunded; when tickets are both void and checked in,
-already_refunded wins (DECISIONS 73).
+409 invalid_order_state for those states can't be observed through the API.
+Note (F2/F5): a refunded or partially refunded order goes through the ticket checks,
+so refunding a void ticket again is already_refunded; when tickets are both void and
+checked in, already_refunded wins (DECISIONS 73, revised in the contract audit).
 Note (F3): an explicit refund of free tickets writes a 0-cent refund entry (PLAN 5.10,
 DECISIONS 75); the amount uses the ticket's issue price, not a later price PATCH.
 Note (F6): refund idempotency keys are per user and shared with order creation
@@ -169,9 +169,9 @@ def test_refund_state(client):
     r2 = refund_tickets(client, o_tok, oid, order_id, [t2])
     assert r2["order"]["status"] == "refunded"
 
-    # refunded: 409 invalid_order_state (before already_refunded), nothing written.
+    # refunded: the tickets are void, so 409 already_refunded; nothing written.
     for tickets in ([t1], [t2], [t1, t2]):
-        assert_error(post_refund(client, o_tok, oid, order_id, tickets), 409, "invalid_order_state")
+        assert_error(post_refund(client, o_tok, oid, order_id, tickets), 409, "already_refunded")
     assert ledger_rows(order_id) == [("payment", 3000), ("refund", 1500), ("refund", 1500)]
 
     # Pending, cancelled and expired orders have no tickets: any ticket id is 400 (see note).
@@ -197,12 +197,12 @@ def test_refund_state(client):
     assert_refund_shape(fr["refund"], amount=0)
     assert fr["order"]["status"] == "partially_refunded"
 
-    # An order refunded by an event cancellation is `refunded`: invalid_order_state.
+    # An order refunded by an event cancellation is `refunded` with void tickets: already_refunded.
     ev2, (tt2,) = sale_event(client, o_tok, oid, [{"price_cents": 400, "quantity": 5}])
     p2 = paid_order(client, s.b_tok, ev2["id"], lines((tt2, 2)))
     assert cancel_event(client, o_tok, oid, ev2["id"]).status_code == 200
     assert _order(client, s.b_tok, p2["order"]["id"])["order"]["status"] == "refunded"
-    assert_error(post_refund(client, o_tok, oid, p2["order"]["id"], p2["tickets"][:1]), 409, "invalid_order_state")
+    assert_error(post_refund(client, o_tok, oid, p2["order"]["id"], p2["tickets"][:1]), 409, "already_refunded")
     assert ledger_rows(p2["order"]["id"]) == [("payment", 800), ("refund", 800)]
     assert reconcile_rows() == []
 

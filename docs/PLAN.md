@@ -276,7 +276,7 @@ A failure rolls the key row back, so failed requests never consume a key.
 - **Check-in:** if the conditional UPDATE hits 0 rows, SELECT to classify. Missing or other event is 404, `checked_in` is `already_checked_in`, `void` is `ticket_void`.
 - **`?q=`:** escape `\`, `%`, `_`, then `ILIKE :p ESCAPE '\'`.
 - **CSV import:** cap the body by streaming. Over 1,048,576 bytes or over 1,000 data rows is 413. Decode as `utf-8-sig`. Capacity is checked under ticket type locks.
-- **CSV export:** `csv.QUOTE_ALL`. Prefix `'` to any cell starting with `=`, `+`, `-`, `@`, tab or CR.
+- **CSV export:** minimal quoting, plain header row (amended after the contract audit, DECISIONS 150). Prefix `'` to any cell starting with `=`, `+`, `-`, `@`, tab or CR.
 - **Covers:** detect by magic bytes (`\x89PNG\r\n\x1a\n`, `\xff\xd8\xff`). Ignore the filename and `Content-Type`. Serve with `X-Content-Type-Options: nosniff`.
 - **Pagination:** fetch `limit + 1`. A non-integer or below-1 limit is 400. Above 100 clamps to 100.
 - **Lists:** avoid N+1 by loading items for a page with `= ANY(:ids)`.

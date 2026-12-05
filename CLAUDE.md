@@ -33,7 +33,7 @@ Security review is done by the `security-reviewer` subagent and by Codex Securit
 
 ## Plan amendments (these override docs/PLAN.md)
 - **Pagination ordering:** add `seq bigserial` to every table that is listed, and paginate on `(scope, seq)` instead of `(created_at, id)`. Rows inserted in one transaction share `now()`, so `(created_at, id)` gives a random order within a batch (tickets from one order, CSV imports). The cursor encodes `seq`.
-- **Login rate limit:** block when 10 or more failures for that email are already recorded in the last 60 s. The 11th attempt returns 429, even with the right password. Record this in DECISIONS.md.
+- **Login rate limit:** block only when MORE than 10 failures for that email are already recorded in the last 60 s (literal spec reading). After exactly 10 failures the right password still logs in and an 11th wrong attempt is 401; the next attempt is 429, even with the right password. Keep the per-email serialization. Record this in DECISIONS.md.
 - **Pinned HTTPS webhook delivery:** connect to the validated IP, set the `Host` header to the hostname, and pass `extensions={"sni_hostname": hostname}` to httpx so TLS verifies against the real name.
 
 ## Workflow

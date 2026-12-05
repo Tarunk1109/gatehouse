@@ -154,3 +154,17 @@ Historical P4-branch Addendum B status preserved during the master merge:
 - Clean gate: `docker compose down -v && docker compose up -d --build` with `WEBHOOK_ALLOWED_HOSTS=host.docker.internal`, then `BASE_URL=http://localhost:8080 GATEHOUSE_DOCS_ENABLED=0 GATEHOUSE_DOCKER_TESTS=1 pytest tests -q`: **347 passed, 1 skipped in 392.28 s** (17:31:28 to 17:38:01 EST). The skip is the docs-enabled-only schema check.
 - `scripts/reconcile.sql` with `ON_ERROR_STOP=1`: exit 0, **zero rows**. App logs (14 lines; the Docker tests recreate the container, so the window covers the last start): no errors or unhandled exceptions, and 0 matches for the generated DB password, cursor secret, both mock card numbers and the test password.
 - Inventory: **263 test functions in 43 files, 348 collected cases**. Final review totals: **11 Astra findings + 6 Fable findings, all 17 fixed**.
+
+## Contract audit fixes gate — 2026-12-05 18:16 EST
+
+- Fixed the 4 mismatches from `harness/contract-audit.md`, by Opus in Cursor. Regression tests: `tests/security/test_contract_audit.py` (4 functions), all 4 failing against the old container. Decisions 147 to 150; decisions 73, 108 and P-2, the CLAUDE.md login amendment, PLAN section 4.9 and SECURITY.md amended.
+  - The transfer response included the new `code`, but the caller is the previous holder. Now serialized with `ticket_for_viewer`, without `code`.
+  - Login blocked once 10 failures were recorded. Literal reading: 429 only when more than 10 are recorded; after exactly 10 the correct password logs in and an 11th wrong attempt is 401. Per-email serialization unchanged (30 concurrent wrong attempts: 11 401s, 19 429s).
+  - Refunding a ticket of a `refunded` order returned `invalid_order_state`. Pending, cancelled and expired orders still do; refunded and partially refunded orders now run the ticket checks first (400 foreign ticket, 409 `already_refunded`, 409 `ticket_checked_in`).
+  - The CSV export quoted every cell, including the header. Now minimal quoting with a plain header; the formula prefix is kept.
+- Human override: the literal login reading replaces the 11:41 rule.
+- Tests changed because they asserted the old behavior (logged in decisions 147 to 150): `conftest.py` (`transfer_ticket` now returns the new holder's view, code read from the DB), `test_transfers.py`, `test_seats.py`, `test_transfer_concurrency.py`, `test_review_fable.py` (transfer code); `test_auth.py`, `test_review_p0.py` (login threshold); `test_refunds.py`, `test_tenancy_p3.py`, `test_p3_concurrency.py` (refund errors); `test_p4_attendees_covers.py` (CSV header).
+- The first full runs caught transfer tests still expecting `code`: **349 passed, 2 failed, 1 skipped**, then **350 passed, 1 failed, 1 skipped**.
+- Clean gate: `docker compose down -v` and `up -d --build` with `WEBHOOK_ALLOWED_HOSTS=host.docker.internal`, then `BASE_URL=http://localhost:8080 GATEHOUSE_DOCS_ENABLED=0 GATEHOUSE_DOCKER_TESTS=1 pytest tests -q`: **351 passed, 1 skipped in 397.68 s** (18:10:09 to 18:16:48 EST). The skip is the docs-enabled-only schema check.
+- `scripts/reconcile.sql` with `ON_ERROR_STOP=1`: exit 0, **zero rows**. App logs (14 lines): no errors, and 0 matches for the generated DB password, cursor secret, both mock card numbers and the test password.
+- Inventory: **267 test functions in 44 files, 352 collected cases**.

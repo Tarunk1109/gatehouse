@@ -1,9 +1,10 @@
 """Auth contract: A1-A8.
 
-Note (A6): follows CLAUDE.md / DECISIONS: a login is blocked when 10 or more
-failures for the (trimmed, lowercased) email are already recorded in the last
-60 s, so attempts 1-10 with a wrong password are 401 and attempt 11 is 429
-even with the right password.
+Note (A6): follows the literal spec ("more than 10 failed logins", CLAUDE.md
+amendment, DECISIONS P-2): a login is blocked only when more than 10 failures for
+the (trimmed, lowercased) email are already recorded in the last 60 s. After exactly
+10 failures the right password still logs in and an 11th wrong one is 401; the next
+attempt is 429 even with the right password.
 Note (A1): an email without '@' is treated as invalid input (400); the spec
 does not define email syntax, this is the most literal reading of "invalid input".
 """
@@ -269,7 +270,12 @@ def test_login_rate_limit(client):
         r = login(client, email, f"wrong-password-{i:03d}")
         assert_error(r, 401, "unauthenticated")
 
-    # 11th attempt is blocked even with the correct password.
+    # Exactly 10 failures is not "more than 10": the right password logs in,
+    # and an 11th wrong password is still an ordinary 401.
+    assert login(client, email).status_code == 200
+    assert_error(login(client, email, "wrong-password-010"), 401, "unauthenticated")
+
+    # 11 failures recorded: blocked even with the correct password.
     assert_error(login(client, email, DEFAULT_PASSWORD), 429, "rate_limited")
     # The key is the normalized email.
     assert_error(login(client, f"  {email.upper()} ", DEFAULT_PASSWORD), 429, "rate_limited")
@@ -282,7 +288,7 @@ def test_login_rate_limit(client):
 
 def test_login_rate_limit_unknown_email(client):
     email = unique_email("rl-ghost")
-    for i in range(10):
+    for i in range(11):
         assert_error(login(client, email, f"wrong-password-{i:03d}"), 401, "unauthenticated")
     assert_error(login(client, email, DEFAULT_PASSWORD), 429, "rate_limited")
 

@@ -155,7 +155,7 @@ def test_transfer_basic(client):
 
     # The recipient's address is sent in another case: it is stored normalized.
     friend, f_tok = register_user(client, email=unique_email("friend"), name="Fran Friend")
-    moved = assert_ticket_body(post_transfer(client, s.b_tok, t1["id"], friend["email"].upper()))
+    moved = transfer_ticket(client, s.b_tok, t1["id"], friend["email"].upper())
     assert_ticket_shape(moved, order_id=order_id, holder=_moved_to(friend))
     assert moved["holder_email"] == friend["email"] == friend["email"].lower()
     assert moved["code"] != t1["code"]
